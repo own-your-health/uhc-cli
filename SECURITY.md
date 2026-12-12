@@ -45,7 +45,9 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   `--fresh-profile` signs in without it.
 - `auth logout --profile <NAME>` removes the profile's session, then its
   Chrome profile. With Chrome open on that profile the session is gone and
-  the Chrome profile stays, and the command says so.
+  the Chrome profile stays, and the command says so. With the keychain out of
+  reach both stay. uhc does not sign out of the member site: the session ends
+  there by itself.
 - `profiles remove <NAME>` removes the Chrome profile first, then the
   session, then the profile from the config. With Chrome open on it, it
   refuses and removes nothing.
@@ -56,7 +58,9 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   random hex digits if a release after v0.3.6 added it. `profiles rename`
   does not change it, so both stay where they are. `profiles leftovers` lists
   what is kept under a storage name that no profile in the config has, and
-  `--remove` deletes it after asking.
+  `--remove` deletes it after asking. With the vault's key lost it stops with
+  an error, and `auth reset` is the way out; `auth logout` and `profiles
+  remove` need no key.
 - The config file (`~/.config/uhc/config.json`, owner-only) holds the profile
   names and, for each, its members' ids and the labels you gave them.
   `config.json.lock` and `token-refresh.lock` beside it are empty.

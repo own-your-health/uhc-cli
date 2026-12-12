@@ -1,7 +1,22 @@
 # Changelog
 
-## Unreleased
+## v0.4.1
 
+- A keychain that denies the read, does not answer or is out of reach changes
+  nothing. Some commands went part of the way:
+  - `profiles leftovers --remove` deleted the browser profile before it read
+    the vault's key, so a second keychain dialog that was denied left the
+    session without it. It reads the key first.
+  - `auth logout` deleted the browser profile also when the session could not
+    be deleted (the keychain out of reach, exit 5). It stops with both in
+    place.
+  - `auth login --overwrite` read the key only to store the session, after you
+    had signed in. It reads the key before the window opens, as `auth login`
+    does.
+  - `auth login` and `auth status` could take a refused or unanswered read for
+    a damaged session. Both now say what happened (exit 3).
+- `auth reset` says that the member site is not told: the sessions end there
+  by themselves.
 - `auth reset` says what it covers: every `--config` shares the vault, so the
   sessions of all of them go. The question gives the number of sessions that
   no profile of this config has, when the vault can be listed without a
