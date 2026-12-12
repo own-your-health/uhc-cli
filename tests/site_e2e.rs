@@ -13,9 +13,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use clap::{CommandFactory, FromArgMatches};
-use pk_cli_auth::vault::{MemoryKeys, Vault};
-use pk_cli_config::profile::ProfileName;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use clap::Parser;
+use pk_cli_auth::vault::{KeyStore, MemoryKeys, Vault};
+use pk_cli_browser::named_profile_exists_in;
+use pk_cli_config::profile::{ProfileName, Profiles, StoredProfile, NEWER_KEY};
+use pk_cli_config::ConfigStore;
 use pk_cli_secrets::Secret;
 use serde_json::{json, Value};
 use uhc::cli::Cli;
@@ -238,8 +242,9 @@ struct Household {
     config: PathBuf,
 }
 
-fn adult1() -> ProfileName {
-    ProfileName::parse("adult1").unwrap()
+fn adult1() -> StoredProfile {
+    let p: Profiles = serde_json::from_str(r#"{"adult1":{}}"#).unwrap();
+    p.stored(&ProfileName::parse("adult1").unwrap()).unwrap()
 }
 
 impl Household {
@@ -272,6 +277,9 @@ impl Household {
         let server = Server::start();
         let env = Env {
             sessions,
+            // The config's lock beside it: by default it is under the
+            // developer's own ~/.config/uhc.
+            config: ConfigStore::new("uhc").with_override(Some(&config)).with_lock_dir(&dir),
             base: server.base.clone(),
             pace: Duration::ZERO,
             today: Some(today.into()),
@@ -279,14 +287,12 @@ impl Household {
         Household { server, env, config }
     }
 
-    /// `uhc --config <tmp> --profile adult1 <args>`: the exit code and what
-    /// went to stdout.
+    /// `uhc --profile adult1 <args>` over the temp config: the exit code and
+    /// what went to stdout.
     fn run(&self, args: &[&str]) -> Result<(i32, Vec<u8>), pk_cli_core::CliError> {
-        let mut argv = vec!["uhc", "--config", self.config.to_str().unwrap(), "--profile", "adult1"];
+        let mut argv = vec!["uhc", "--profile", "adult1"];
         argv.extend_from_slice(args);
-        let matches = Cli::command().try_get_matches_from(&argv).unwrap();
-        let mut cli = Cli::from_arg_matches(&matches).unwrap();
-        cli.given = uhc::source::Given::of(&matches);
+        let cli = Cli::try_parse_from(&argv).unwrap();
         let mut out = Vec::new();
         let code = site_cmd::run_args(&cli, &self.env, &mut out)?;
         Ok((code, out))
@@ -313,6 +319,70 @@ impl Household {
     fn stored(&self) -> Session {
         self.env.sessions.get(&adult1()).unwrap().unwrap()
     }
+}
+
+/// uhc v0.3.6 stored the session, the config and its label; this uhc reads
+/// the site with them, under the name the profile has, with no sign-in. What
+/// it writes back, v0.3.6 still reads: the same vault entry, and a config
+/// with nothing v0.3.6 refuses until a profile is added or renamed.
+#[test]
+fn what_v0_3_6_stored_works_without_a_new_sign_in() {
+    let mut h = Household::with_session(false);
+    let dir = h.config.parent().unwrap().to_path_buf();
+    let old: Value = serde_json::from_str(include_str!("fixtures/written-by-v0.3.6.json")).unwrap();
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    std::fs::write(&h.config, text(&old["config"])).unwrap();
+    let vault = dir.join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    for (file, sealed) in old["vault"].as_object().unwrap() {
+        std::fs::write(vault.join(file), STANDARD.decode(text(sealed)).unwrap()).unwrap();
+    }
+    let keys = Arc::new(MemoryKeys::new());
+    keys.set("vault-key", &Secret::new(text(&old["vault_key"]))).unwrap();
+    h.env.sessions = SessionStore::with_vault(Vault::new(keys.clone(), &vault));
+    // v0.3.6 kept Chrome's profile here, by the profile's name.
+    std::fs::create_dir_all(dir.join("piekstra.uhc/browser-profile-adult1")).unwrap();
+    let chrome = |p: &StoredProfile| named_profile_exists_in(&dir, "uhc", p.storage()).unwrap();
+    let config = || -> Value { serde_json::from_str(&std::fs::read_to_string(&h.config).unwrap()).unwrap() };
+    let profiles = || h.env.config.load::<uhc::app::Config>().unwrap().profiles;
+    let stored = |name: &str| profiles().stored(&ProfileName::parse(name).unwrap()).unwrap();
+
+    let list = h.json(&["patients", "list"]);
+    let alex = list["items"].as_array().unwrap().iter().find(|p| p["id"] == id("Alex"));
+    assert_eq!(alex.unwrap()["label"], "Kit");
+    assert_eq!(h.server.seen()[0].headers["cookie"], COOKIES);
+    assert_eq!(keys.writes(), 1, "the key stays the one v0.3.6 made");
+    assert!(chrome(&stored("adult1")));
+
+    // The read recorded a member and wrote the rotated cookie back.
+    assert!(h.stored().cookie_header.expose().contains("dummy-rotated"));
+    let after = config();
+    assert_eq!(after["import_dir"], "/nowhere/statements");
+    let names: Vec<&String> = after["profiles"].as_object().unwrap().keys().collect();
+    assert_eq!(names, ["adult1", "adult2"]);
+    assert!(after["profiles"]["adult1"].get("storage_name").is_none());
+    assert_eq!(after["profiles"]["adult1"]["grants"].as_array().unwrap().len(), 3);
+    let files = || -> Vec<String> {
+        let names = std::fs::read_dir(&vault).unwrap();
+        let names = names.map(|f| f.unwrap().file_name().into_string().unwrap());
+        names.filter(|f| !f.starts_with('.')).collect()
+    };
+    let entry = files();
+    assert!(entry.len() == 1 && old["vault"].get(&entry[0]).is_some());
+
+    // A rename moves neither, and v0.3.6 then refuses the config.
+    let (from, to) = (
+        ProfileName::parse("adult1").unwrap(),
+        ProfileName::parse("home").unwrap(),
+    );
+    h.env
+        .config
+        .update(|c: &mut uhc::app::Config| c.profiles.rename(&from, &to))
+        .unwrap();
+    let home = stored("home");
+    assert!(h.env.sessions.get(&home).unwrap().is_some() && chrome(&home));
+    assert_eq!(files(), entry);
+    assert!(config()["profiles"].get(NEWER_KEY).is_some());
 }
 
 fn id(first: &str) -> String {
@@ -756,7 +826,7 @@ fn a_failed_write_back_is_only_a_warning() {
 #[test]
 fn a_newer_sign_in_is_not_overwritten() {
     let h = Household::new();
-    let site = uhc::portal::Site::open(&h.env.sessions, &adult1(), &h.env.base, Duration::ZERO).unwrap();
+    let site = uhc::portal::Site::open(&h.env.sessions, &h.env.config, &adult1(), &h.env.base, Duration::ZERO).unwrap();
     site.household().unwrap();
     let newer = Session {
         cookie_header: Secret::new("dummy_session=newer"),
@@ -768,10 +838,38 @@ fn a_newer_sign_in_is_not_overwritten() {
     assert_eq!(h.stored().cookie_header.expose(), "dummy_session=newer");
 
     // With the session unchanged, the rotated cookie is written back.
-    let site = uhc::portal::Site::open(&h.env.sessions, &adult1(), &h.env.base, Duration::ZERO).unwrap();
+    let site = uhc::portal::Site::open(&h.env.sessions, &h.env.config, &adult1(), &h.env.base, Duration::ZERO).unwrap();
     site.household().unwrap();
     assert!(site.finish().unwrap());
     assert!(h.stored().cookie_header.expose().contains("AWSALBTG=dummy-rotated"));
+}
+
+/// A profile removed while its read ran gets no cookie written back.
+#[test]
+fn a_removed_profile_gets_no_write_back() {
+    let h = Household::new();
+    let site = uhc::portal::Site::open(&h.env.sessions, &h.env.config, &adult1(), &h.env.base, Duration::ZERO).unwrap();
+    site.household().unwrap();
+    h.env
+        .config
+        .update(|c: &mut uhc::app::Config| {
+            c.profiles.remove(adult1().name());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!matches!(site.finish(), Ok(true)));
+    assert_eq!(h.stored().cookie_header.expose(), COOKIES);
+}
+
+/// Nor does a read that ends after `auth reset`.
+#[test]
+fn a_reset_session_is_not_written_back() {
+    let h = Household::new();
+    let site = uhc::portal::Site::open(&h.env.sessions, &h.env.config, &adult1(), &h.env.base, Duration::ZERO).unwrap();
+    site.household().unwrap();
+    assert_eq!(h.env.sessions.clear().unwrap(), 1);
+    assert!(!site.finish().unwrap());
+    assert!(h.env.sessions.get(&adult1()).unwrap().is_none());
 }
 
 // ------------------------------------------------- the fixtures' household

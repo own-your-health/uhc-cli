@@ -29,6 +29,11 @@ Dummy shapes, enforced by `tests/no_personal_data.rs`:
 | Providers, employer | `EXAMPLE …`, `SAMPLE …`, `TEST …` |
 | Phone numbers | `555-01xx` |
 
+`written-by-v0.3.6.json` is a config, a vault entry (base64) and the vault's
+key as uhc v0.3.6 wrote them, made by running its own code over the dummy
+values above. The key was made for this file and opens nothing else.
+`tests/site_e2e.rs` reads the site with them.
+
 A file whose name ends in `-statement.txt` is a statement (`make smoke`
 counts them); any other file here is a PDF that is not one.
 

@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-use pk_cli_config::profile::ProfileName;
+use pk_cli_config::profile::{Profiles, StoredProfile};
 use pk_cli_core::{dates, CliError};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -1130,9 +1130,10 @@ pub fn link_documents(house: &mut Household, docs: &[SiteDocument]) {
 /// A profile's reads of the member site.
 pub struct Site<'a> {
     client: Client,
-    profile: ProfileName,
+    profile: StoredProfile,
     session: Session,
     store: &'a SessionStore,
+    config: &'a pk_cli_config::ConfigStore,
     today: String,
 }
 
@@ -1141,17 +1142,19 @@ impl<'a> Site<'a> {
     /// read against `base`, `pace` apart.
     pub fn open(
         store: &'a SessionStore,
-        profile: &ProfileName,
+        config: &'a pk_cli_config::ConfigStore,
+        profile: &StoredProfile,
         base: &str,
         pace: Duration,
     ) -> Result<Site<'a>, CliError> {
         let session = store.load(profile)?;
-        let client = Client::new(&session, profile, base, pace)?;
+        let client = Client::new(&session, profile.name(), base, pace)?;
         Ok(Site {
             client,
             profile: profile.clone(),
             session,
             store,
+            config,
             today: crate::app::now_rfc3339()[..10].to_string(),
         })
     }
@@ -1231,14 +1234,16 @@ impl<'a> Site<'a> {
         let Some(header) = self.client.updated_cookie_header() else {
             return Ok(false);
         };
-        match self.store.get(&self.profile)? {
+        let load = || Ok::<Profiles, CliError>(self.config.load::<crate::app::Config>()?.profiles);
+        self.store.lock.hold(|| match self.store.get(&self.profile)? {
             Some(stored) if stored.cookie_header.expose() == self.session.cookie_header.expose() => {
-                self.store
-                    .put(&self.profile, &self.session.with_cookie_header(header))?;
+                pk_cli_auth::profile::store_renewal(load, &self.profile, |_| {
+                    self.store.put(&self.profile, &self.session.with_cookie_header(header))
+                })?;
                 Ok(true)
             }
             _ => Ok(false),
-        }
+        })
     }
 }
 

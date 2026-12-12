@@ -116,10 +116,8 @@ From downloaded statements:
 
 ```sh
 # Download each "Claim EOB" PDF from myuhc.com (Claims & Accounts) into one folder.
-uhc config set import_dir ~/Documents/UHC-EOBs
-uhc import check                 # counts and issue codes only; safe to share
-
 F=~/Documents/UHC-EOBs
+uhc --files $F import check      # counts and issue codes only; safe to share
 uhc --files $F patients list     # subscriber and dependents
 uhc --files $F claims list --since 2026-01-01
 uhc --files $F claims get <claim number>
@@ -131,17 +129,21 @@ uhc --files $F documents download --all -o ~/Archive/UHC   # re-runs save only n
 uhc --files $F records export --patient <id> --ndjson | medrec import --from uhc
 ```
 
-A command that reads records names its source: `--files <DIR>` (or
-`UHC_FILES`; the older `--dir` and `UHC_IMPORT_DIR` still work) for
-downloaded statements, `--profile <NAME>`
-(or `UHC_PROFILE`) for a member-site sign-in. Without one it is exit 2;
-`config set import_dir` is `import check`'s folder only. A flag wins over
-the other source's variable; both flags, or both variables and no flag, are
-exit 2. A profile must be configured (`uhc profiles add <NAME>`); there is
-no default, and a lone profile is never picked. `import check`, `info`,
-`config`, `profiles`, `auth reset`, `self-update` and `completions` need no
-sign-in and take no `--profile`. `api` reads the site, so it takes
-`--profile` only.
+Every command that reads records or uses a sign-in names its source on the
+command line, each time:
+
+| Command | Takes |
+| --- | --- |
+| `patients list`, `records export`, `claims`, `accumulators`, `documents` | `--profile <NAME>` (the member site) or `--files <DIR>` (downloaded statements; `--dir` is an alias) |
+| `auth login`, `auth status`, `auth logout`, `patients label`, `api` | `--profile <NAME>` |
+| `import check` | `--files <DIR>` |
+| `profiles`, `config`, `auth reset`, `info`, `self-update`, `completions` | neither |
+
+Nothing stands in for a missing flag: no environment variable, no setting,
+no default, and a lone profile is never picked. A missing or unknown
+profile is exit 2 listing the configured ones, before the keychain is read
+or a request made; both flags are exit 2 too. A profile must be configured
+first (`uhc profiles add <NAME>`).
 
 A member is the same patient from either source: organization `uhc`, and
 an id derived from the member id and first name that both the site and a
@@ -186,7 +188,7 @@ the message) when there is one.
 | `import check` | `import-check/v1` |
 | `api` | the site's own JSON answer |
 | `auth login` / `status` / `logout` / `reset` | `auth-login/v1` / `auth-status/v1` / `auth-logout/v1` / `auth-reset/v1` |
-| `profiles list` / `add` / `remove` | `profile-list/v1` / `profile-add/v1` / `profile-remove/v1` |
+| `profiles list` / `add`, `rename`, `remove` / `leftovers` / `leftovers --remove` | `profile-list/v1` / `profile-change/v1` / `profile-leftovers/v1` / `profile-leftover-removed/v1` |
 | `info` | `cli-info/v1`: profiles `health-records/v1` and `documents/v1`; capabilities `login-profiles`, `records-files` (`records export --files <DIR>`, no sign-in) and `patient-labels` (`patients label`); `auth.required` true (without `--files`, a record command signs in) |
 
 A `claim/v1` line's `procedure` is `{code, display}`. Where the site
@@ -198,8 +200,9 @@ has `counted`: `false` on a line the claim's totals leave out (docs/fhir.md),
 
 Exit codes: 0 ok, 1 other (pdftotext missing), 2 usage, 3 sign-in not
 finished or session refused, 4 not found, 5 the statements could not be
-read (layout changed), or the member site's answer could not decide, 6 a
-destructive command (`auth reset`, `profiles remove`) without a terminal
+read (layout changed), the member site's answer could not decide, or another
+uhc held the config's lock for 10 seconds (run it again), 6 a
+destructive command (`auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal
 to ask on and without `--force`.
 
 `documents download` never replaces a file without `--overwrite`. For one
@@ -263,7 +266,9 @@ uhc auth login --browser --fresh-profile --profile adult1   # a scratch browser 
 pbpaste | uhc auth login --stdin --user-agent "<the browser's>" --profile adult1   # a Cookie header from DevTools
 uhc auth status --profile adult1              # stored or not, and when; sends no request
 uhc auth logout --profile adult1              # removes the session, then the browser profile
-uhc profiles remove adult1                    # the session, the browser profile, then the profile
+uhc profiles rename adult1 home               # it stays signed in, with its labels
+uhc profiles remove home                      # the browser profile, the session, then the profile
+uhc profiles leftovers                        # what is kept for no profile in this config
 uhc auth reset                                # every profile's session and the vault's key
 ```
 
@@ -276,8 +281,8 @@ site's edge refuses a request without a browser's user agent, so a
 
 | What | Where | Removed by |
 | --- | --- | --- |
-| The session: the `Cookie` header, the browser's user agent and when it was captured, as one JSON entry `<profile>/session` | uhc's vault: one encrypted, owner-only (`0600`) file per entry under `~/.config/uhc/vault/`, sealed with one key, the keychain item `vault-key` in service `piekstra.uhc` | `uhc auth logout --profile <NAME>`, first; `uhc auth reset` removes every entry and the key |
-| The Chrome profile `--browser` signs in through, one per profile, kept so the site remembers this device: the site's cookies (encrypted by Chrome), its site storage and the window's history | `~/Library/Application Support/piekstra.uhc/browser-profile-<profile>`, owner-only (`0700`); under `$XDG_DATA_HOME` on Linux | `uhc auth logout --profile <NAME>`, after the session |
+| The session: the `Cookie` header, the browser's user agent and when it was captured, as one JSON entry `<storage name>/session` | uhc's vault: one encrypted, owner-only (`0600`) file per entry under `~/.config/uhc/vault/`, sealed with one key, the keychain item `vault-key` in service `piekstra.uhc` | `uhc auth logout --profile <NAME>`, first; `uhc profiles remove <NAME>`; `uhc auth reset` removes every entry and the key |
+| The Chrome profile `--browser` signs in through, one per profile, kept so the site remembers this device: the site's cookies (encrypted by Chrome), its site storage and the window's history | `~/Library/Application Support/piekstra.uhc/browser-profile-<storage name>`, owner-only (`0700`); under `$XDG_DATA_HOME` on Linux | `uhc auth logout --profile <NAME>`, after the session; `uhc profiles remove <NAME>`, first |
 
 `--fresh-profile` signs in without the kept profile and leaves it as it is.
 The session never goes on a command line or into a log, and on disk only

@@ -3,8 +3,10 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use clap::{CommandFactory, FromArgMatches};
-use pk_cli_config::profile::{ProfileName, Profiles};
+use clap::{CommandFactory, Parser};
+use pk_cli_config::profile::command::{run_without_adopt, update_in, Change, DropEntry, ProfileHost};
+use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
+use pk_cli_config::profile::{Profiles, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::info::{AuthInfo, CliInfo};
 use pk_cli_core::private_file::{self, Replace};
@@ -13,8 +15,8 @@ use pk_cli_documents::{fs_safe, verify_pdf, Document, DownloadBatch, SavedDocume
 use pk_cli_selfupdate::Updater;
 use pk_med_records::dto::{kind, member_role, method, relationship};
 use pk_med_records::{
-    create_export_file, Finished, Header, Organization, PatientContext, RawResource, RecordsExport, RecordsWriter,
-    Skip, Source, Trailer,
+    create_export_file, require_source, EarlierSignIns, Finished, Header, Organization, PatientContext, RawResource,
+    RecordsExport, RecordsSource, RecordsWriter, Skip, Source, SourceFlags, Trailer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -25,7 +27,6 @@ use crate::eob::Issue;
 use crate::fhir;
 use crate::files::{self, Scan};
 use crate::model::{Balances, Book, ClaimRecord, Member, StatementFile, ORGANIZATION, ORGANIZATION_NAME};
-use crate::source;
 
 const REPO: &str = "own-your-health/uhc-cli";
 /// `info`'s profiles: health-records/v1 and documents/v1.
@@ -34,7 +35,8 @@ pub const PROFILES: &[&str] = &[pk_med_records::PROFILE, pk_cli_documents::PROFI
 pub const SITE_BASE: &str = "https://member.uhc.com/myuhc";
 /// `Skip.code` (an open set) for a statement read with issues.
 const STATEMENT_ISSUES: &str = "statement_issues";
-const CONFIG_KEYS: &str = "import_dir";
+/// The command that counts what a statements folder holds, for messages.
+const IMPORT_CHECK: &str = "uhc --files <DIR> import check";
 pub(crate) const CLAIM_COLUMNS: &[&str] = &[
     "service_start",
     "first_name",
@@ -59,7 +61,8 @@ pub(crate) const PATIENT_COLUMNS: &[&str] = &["label", "name", "id", "member_rol
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Config {
-    /// The folder holding the downloaded EOB statement PDFs.
+    /// The statements folder v0.3.6 and earlier read without `--files`.
+    /// Not read; kept for them until `config unset import_dir`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import_dir: Option<String>,
     /// The member-site logins, one per account (`uhc profiles add <NAME>`).
@@ -75,8 +78,14 @@ pub struct Config {
 struct Ctx<'a> {
     cli: &'a Cli,
     store: ConfigStore,
-    /// The statements folder a files-source command reads.
-    dir: Option<PathBuf>,
+    /// The statements folder a files-source command reads; empty for a
+    /// command that reads none.
+    dir: PathBuf,
+}
+
+/// uhc's config: `--config`'s file, or the usual one.
+pub(crate) fn config_store(cli: &Cli) -> ConfigStore {
+    ConfigStore::new(BIN).with_override(cli.config.clone())
 }
 
 impl Ctx<'_> {
@@ -90,25 +99,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// The folder the files source reads: the command's `--files`, else
-    /// (for `import check`) `config set import_dir`.
-    fn import_dir(&self) -> Result<PathBuf, CliError> {
-        if let Some(d) = &self.dir {
-            return Ok(expand(d));
-        }
-        let cfg: Config = self.store.load()?;
-        match cfg.import_dir {
-            Some(d) => Ok(expand(Path::new(&d))),
-            None => Err(CliError::Usage(format!(
-                "no import folder: download your EOB statements from myuhc.com into a folder, then \
-                 `{BIN} config set import_dir <DIR>` (or pass --files <DIR>)"
-            ))),
-        }
-    }
-
     fn scan(&self) -> Result<Scan, CliError> {
-        let dir = self.import_dir()?;
-        let scan = files::scan(&dir)?;
+        let scan = files::scan(&expand(&self.dir))?;
         if self.cli.common.verbose {
             eprintln!(
                 "read {} statement(s) from {} PDF(s); {} skipped",
@@ -130,14 +122,14 @@ impl Ctx<'_> {
         let with_issues = files.iter().filter(|f| !f.statement.issues.is_empty()).count();
         if with_issues > 0 {
             self.note(&format!(
-                "note: {with_issues} statement(s) read with issues; `{BIN} import check` counts them"
+                "note: {with_issues} statement(s) read with issues; `{IMPORT_CHECK}` counts them"
             ));
         }
         let unread = |f: &&StatementFile| f.statement.claims.is_empty() && f.statement.balances.is_empty();
         if !files.is_empty() && files.iter().all(|f| unread(&f)) {
             return Err(CliError::Upstream(format!(
                 "{UNREADABLE}{} PDF(s) look like UnitedHealthcare EOB statements, but no claim or balance came \
-                 out of any; the statement layout may have changed (`{BIN} import check`)",
+                 out of any; the statement layout may have changed (`{IMPORT_CHECK}`)",
                 files.len()
             ))
             .because(UNREADABLE_STATEMENTS));
@@ -162,11 +154,8 @@ pub fn main() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    let matches = Cli::command().get_matches();
-    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    cli.given = source::Given::of(&matches);
-    let old = std::env::var_os(source::OLD_DIR_ENV).map(PathBuf::from);
-    if let Err(e) = source::old_dir_variable(&mut cli, old).and_then(|()| run(&cli)) {
+    let cli = Cli::parse();
+    if let Err(e) = run(&cli) {
         std::process::exit(fail(&e, cli.common.json));
     }
 }
@@ -192,34 +181,35 @@ fn fail(e: &CliError, json: bool) -> i32 {
 }
 
 pub fn run(cli: &Cli) -> Result<(), CliError> {
-    let ctx = |dir: Option<PathBuf>| Ctx {
+    let ctx = |dir: PathBuf| Ctx {
         cli,
-        store: ConfigStore::new(BIN).with_override(cli.config.clone()),
+        store: config_store(cli),
         dir,
     };
-    // A command that reads either source reads the one named
-    // (`source::source`); the files commands below run as they always have.
+    let no_dir = PathBuf::new;
     // The configured profiles, for a command that may sign in.
-    let profiles = || -> Result<Profiles, CliError> { Ok(ctx(None).store.load::<Config>()?.profiles) };
-    let files = || -> Result<Result<Ctx, ProfileName>, CliError> {
-        Ok(match source::source(cli, &profiles()?)? {
-            source::Source::Files(dir) => Ok(ctx(Some(dir))),
-            source::Source::Site(profile) => Err(profile),
+    let profiles = || configured(&config_store(cli));
+    // A command that reads either source reads the one named
+    // (`require_source`), before anything else it does.
+    let files = || -> Result<Result<Ctx, StoredProfile>, CliError> {
+        Ok(match require_source(&cli.source, &profiles()?, BIN, EARLIER)? {
+            RecordsSource::Files(dir) => Ok(ctx(dir)),
+            RecordsSource::Login(profile) => Err(profile),
         })
     };
     match &cli.command {
         Command::Auth(AuthCmd::Reset { force }) => {
-            source::no_profile(cli, "auth reset")?;
+            cli.source.refuse(BIN, "auth reset")?;
             crate::auth::reset(*force, cli.common.interactive(), cli.common.json, cli.common.quiet)
         }
-        Command::Auth(cmd) => auth(&ctx(None), cmd, &profiles()?),
+        Command::Auth(cmd) => auth(&ctx(no_dir()), cmd, &profiles()?),
         Command::Config(cmd) => {
-            source::no_profile(cli, "config")?;
-            config(&ctx(None), cmd)
+            cli.source.refuse(BIN, "config")?;
+            config(&ctx(no_dir()), cmd)
         }
         Command::Profiles(cmd) => {
-            source::no_profile(cli, "profiles")?;
-            profiles_cmd(&ctx(None), cmd)
+            cli.source.refuse(BIN, "profiles")?;
+            run_without_adopt(cmd, &Host(&config_store(cli)), &cli.common)
         }
         Command::Patients(PatientsCmd::List) => match files()? {
             Ok(ctx) => patients(&ctx),
@@ -260,13 +250,13 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
             Ok(ctx) => documents_download(&ctx, args),
             Err(profile) => site_exit(cli, &profile),
         },
-        Command::Api(_) => site_exit(cli, &source::site_profile(cli, &profiles()?)?),
+        Command::Api(_) => site_exit(cli, &cli.source.login(&profiles()?, BIN, EARLIER)?),
         Command::Import(ImportCmd::Check) => {
-            source::no_profile(cli, "import check")?;
-            import_check(&ctx(cli.dir.clone()))
+            let dir = cli.source.files(BIN, "import check", "EOB statements from myuhc.com")?;
+            import_check(&ctx(dir))
         }
         Command::SelfUpdate(args) => {
-            source::no_profile(cli, "self-update")?;
+            cli.source.refuse(BIN, "self-update")?;
             Updater {
                 repo: REPO.into(),
                 binary: BIN.into(),
@@ -276,12 +266,12 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
             .run(args, cli.common.json, cli.common.quiet)
         }
         Command::Completions { shell } => {
-            source::no_profile(cli, "completions")?;
+            cli.source.refuse(BIN, "completions")?;
             clap_complete::generate(*shell, &mut Cli::command(), BIN, &mut std::io::stdout());
             Ok(())
         }
         Command::Info => {
-            source::no_profile(cli, "info")?;
+            cli.source.refuse(BIN, "info")?;
             let info = CliInfo::new(
                 BIN,
                 env!("CARGO_PKG_VERSION"),
@@ -324,9 +314,9 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
 
 fn auth(ctx: &Ctx, cmd: &AuthCmd, profiles: &Profiles) -> Result<(), CliError> {
     let quiet = ctx.cli.common.quiet;
-    let profile = source::site_profile(ctx.cli, profiles)?;
+    let profile = ctx.cli.source.login(profiles, BIN, EARLIER)?;
     match cmd {
-        AuthCmd::Login(args) => crate::auth::login(args, &profile, ctx.json(), quiet),
+        AuthCmd::Login(args) => crate::auth::login(args, &profile, ctx.json(), quiet, || configured(&ctx.store)),
         AuthCmd::Status => crate::auth::status(&profile, ctx.json(), quiet),
         AuthCmd::Logout => crate::auth::logout(&profile, ctx.json(), quiet),
         AuthCmd::Reset { .. } => unreachable!("run() handles auth reset"),
@@ -335,80 +325,43 @@ fn auth(ctx: &Ctx, cmd: &AuthCmd, profiles: &Profiles) -> Result<(), CliError> {
 
 // -------------------------------------------------------------- profiles
 
-/// `profiles list|add|remove` (cli-common DESIGN.md §2.5): the logins, by
-/// name, in the config. Removing one removes what uhc keeps for it first.
-fn profiles_cmd(ctx: &Ctx, cmd: &ProfilesCmd) -> Result<(), CliError> {
-    match cmd {
-        ProfilesCmd::List => {
-            let cfg: Config = ctx.store.load()?;
-            let list = cfg.profiles.list();
-            if ctx.json() {
-                output::json(&serde_json::to_value(&list).unwrap_or_default());
-            } else if list.profiles.is_empty() {
-                ctx.note(&format!(
-                    "no profiles: `{BIN} profiles add <NAME>`, one per member-site account"
-                ));
-            } else {
-                for p in &list.profiles {
-                    println!("{}", p.name);
-                }
-            }
+/// uhc has had profiles from its first sign-in.
+pub(crate) const EARLIER: EarlierSignIns = EarlierSignIns::Never;
+
+/// The profiles in the config as it is now.
+fn configured(store: &ConfigStore) -> Result<Profiles, CliError> {
+    Ok(store.load::<Config>()?.profiles)
+}
+
+/// What uhc keeps for a profile beside its config entry, which holds its
+/// grants: the vault entry and the browser profile, under its storage name.
+struct Host<'a>(&'a ConfigStore);
+
+impl ProfileHost for Host<'_> {
+    type Help = SourceFlags<crate::cli::Help>;
+    fn bin(&self) -> &str {
+        BIN
+    }
+    fn load(&self) -> Result<Profiles, CliError> {
+        configured(self.0)
+    }
+    fn save(&self, profiles: &Profiles) -> Result<(), CliError> {
+        self.update(&mut |now| {
+            *now = profiles.clone();
             Ok(())
-        }
-        ProfilesCmd::Add { name } => {
-            let name = ProfileName::parse(name)?;
-            let mut cfg: Config = ctx.store.load()?;
-            let added = cfg.profiles.add(name.clone());
-            if added {
-                ctx.store.save(&cfg)?;
-            }
-            output::emit(
-                ctx.json(),
-                "profile-add",
-                json!({ "profile": name.as_str(), "added": added }),
-                |_| {
-                    ctx.note(&if added {
-                        format!("added profile {name}; sign in with `{BIN} auth login --browser --profile {name}`")
-                    } else {
-                        format!("profile {name} is already configured")
-                    })
-                },
-            );
-            Ok(())
-        }
-        ProfilesCmd::Remove { name, force } => {
-            let name = ProfileName::parse(name)?;
-            // Whether it can ask, before the config or the vault is read.
-            pk_cli_core::confirm::require_confirmable(*force, ctx.cli.common.interactive(), "remove a profile")?;
-            let cfg: Config = ctx.store.load()?;
-            if !cfg.profiles.contains(&name) {
-                return Err(CliError::NotFound(format!("no profile `{name}`"))
-                    .with_remedy(format!("`{BIN} profiles list` shows the configured ones")));
-            }
-            pk_cli_core::confirm::confirm(
-                *force,
-                &format!("Remove profile {name}, its stored session and its browser profile?"),
-            )?;
-            let done = crate::auth::forget_login(&name)?;
-            let mut cfg: Config = ctx.store.load()?;
-            cfg.profiles.remove(&name);
-            ctx.store.save(&cfg)?;
-            let mut v = json!({ "profile": name.as_str(), "session_removed": done.session_removed });
-            if let Some(removed) = done.browser_profile_removed {
-                v["browser_profile_removed"] = removed.into();
-            }
-            output::emit(ctx.json(), "profile-remove", v, |_| {
-                ctx.note(&format!(
-                    "removed profile {name}: {}",
-                    if done.session_removed {
-                        "its session was removed"
-                    } else {
-                        "no session was stored"
-                    }
-                ))
-            });
-            Ok(())
-        }
+        })
+    }
+    fn update(&self, change: Change<'_>) -> Result<(), CliError> {
+        update_in(self.0, |cfg: &mut Config| &mut cfg.profiles, change)
+    }
+    fn remove_data(&self, gone: &StoredProfile, drop_entry: DropEntry<'_>) -> Result<(), CliError> {
+        crate::auth::remove_login(gone, drop_entry)
+    }
+    fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        crate::auth::leftovers(args, found)
+    }
+    fn remove_leftover(&self, left: &Leftover) -> Result<(), CliError> {
+        crate::auth::remove_leftover(left)
     }
 }
 
@@ -432,43 +385,33 @@ fn config(ctx: &Ctx, cmd: &ConfigCmd) -> Result<(), CliError> {
                 v["schema"] = "config/v1".into();
                 output::json(&v);
             } else if v.as_object().is_some_and(|o| o.is_empty()) {
-                ctx.note("no settings (`uhc config set import_dir <DIR>`)");
+                ctx.note(&format!("nothing is configured (`{BIN} profiles add <NAME>`)"));
             } else {
                 output::render(&v);
             }
-            Ok(())
-        }
-        ConfigCmd::Set { key, value } => {
-            let mut cfg: Config = ctx.store.load()?;
-            match key.as_str() {
-                "import_dir" => {
-                    let dir = expand(Path::new(value));
-                    if !dir.is_dir() {
-                        return Err(CliError::Usage(format!("{} is not a folder", dir.display())));
-                    }
-                    cfg.import_dir = Some(dir.display().to_string());
-                }
-                other => {
-                    return Err(CliError::Usage(format!(
-                        "unknown config key `{other}` (known: {CONFIG_KEYS})"
-                    )))
-                }
+            if cfg.import_dir.is_some() {
+                ctx.note(&format!(
+                    "note: import_dir is not read; pass --files <DIR>, or drop it with `{BIN} config unset import_dir`"
+                ));
             }
-            ctx.store.save(&cfg)?;
-            ctx.note(&format!("{key} set"));
             Ok(())
         }
+        ConfigCmd::Set { key, .. } if key == "import_dir" => Err(CliError::Usage(
+            "import_dir is no longer read; pass --files <DIR> on each command that reads the statements".into(),
+        )),
+        ConfigCmd::Set { key, .. } => Err(CliError::Usage(format!(
+            "unknown config key `{key}`: {BIN} has no key to set"
+        ))),
         ConfigCmd::Unset { key } => {
-            let mut cfg: Config = ctx.store.load()?;
-            match key.as_str() {
-                "import_dir" => cfg.import_dir = None,
-                other => {
-                    return Err(CliError::Usage(format!(
-                        "unknown config key `{other}` (known: {CONFIG_KEYS})"
-                    )))
-                }
+            if key != "import_dir" {
+                return Err(CliError::Usage(format!(
+                    "unknown config key `{key}` (known: import_dir)"
+                )));
             }
-            ctx.store.save(&cfg)?;
+            ctx.store.update(|cfg: &mut Config| {
+                cfg.import_dir = None;
+                Ok(())
+            })?;
             ctx.note(&format!("{key} unset"));
             Ok(())
         }
@@ -483,9 +426,9 @@ fn config(ctx: &Ctx, cmd: &ConfigCmd) -> Result<(), CliError> {
 /// name ids only, never another member's name.
 pub(crate) fn find_member<'a>(members: &'a [Member], q: &str, labels: bool) -> Result<&'a Member, CliError> {
     if members.is_empty() {
-        return Err(CliError::NotFound(
-            "no member: the import folder holds no UnitedHealthcare EOB statement (`uhc import check`)".into(),
-        ));
+        return Err(CliError::NotFound(format!(
+            "no member: the folder holds no UnitedHealthcare EOB statement (`{IMPORT_CHECK}`)"
+        )));
     }
     let q = q.trim();
     if q.is_empty() {
@@ -513,7 +456,7 @@ pub(crate) fn find_member<'a>(members: &'a [Member], q: &str, labels: bool) -> R
         [one] => Ok(one),
         [] => Err(
             CliError::NotFound("no member has that id or label".into()).with_remedy(format!(
-                "{} lists them; `{BIN} patients label` gives one a label",
+                "{} lists them; `{BIN} --profile <NAME> patients label` gives one a label",
                 list_hint(labels)
             )),
         ),
@@ -629,7 +572,9 @@ fn patients(ctx: &Ctx) -> Result<(), CliError> {
         })
         .collect();
     if !ctx.json() && rows.is_empty() {
-        ctx.note("no member: the import folder holds no UnitedHealthcare EOB statement (`uhc import check`)");
+        ctx.note(&format!(
+            "no member: the folder holds no UnitedHealthcare EOB statement (`{IMPORT_CHECK}`)"
+        ));
         return Ok(());
     }
     if ctx.json() {
@@ -778,8 +723,8 @@ pub(crate) fn export_args(cli: &Cli, args: &ExportArgs) -> Result<(), CliError> 
 }
 
 /// A member-site command run as the binary: its exit code is the process's.
-fn site_exit(cli: &Cli, profile: &ProfileName) -> Result<(), CliError> {
-    let env = crate::site_cmd::Env::for_binary()?;
+fn site_exit(cli: &Cli, profile: &StoredProfile) -> Result<(), CliError> {
+    let env = crate::site_cmd::Env::for_binary(cli)?;
     let stdout = std::io::stdout();
     let code = crate::site_cmd::run(cli, &env, profile, &mut stdout.lock())?;
     if code != 0 {
@@ -805,8 +750,8 @@ fn export(ctx: &Ctx, args: &ExportArgs) -> Result<(), CliError> {
                 "-o writes records to a plain file, so it is for folders of synthetic statements only".into(),
             )
             .with_remedy(format!(
-                "pipe real records into medrec: `{BIN} records export --patient {} --ndjson | medrec import --from uhc`",
-                m.id
+                "pipe real records into medrec: `{BIN} --files <DIR> records export --patient <ID> --ndjson | medrec \
+                 import --from uhc`"
             )));
         }
         // Written 0600 under a temporary name; a symbolic link at
@@ -1049,7 +994,11 @@ fn claims_get(ctx: &Ctx, q: &str) -> Result<(), CliError> {
     let c = claims
         .iter()
         .find(|c| c.id == q || c.claim_number.as_deref() == Some(q))
-        .ok_or_else(|| CliError::NotFound(format!("no claim {q} in the statements (`uhc claims list`)")))?;
+        .ok_or_else(|| {
+            CliError::NotFound(format!(
+                "no claim {q} in the statements (`{BIN} --files <DIR> claims list`)"
+            ))
+        })?;
     output::emit_one(ctx.json(), "claim", claim_json(c, true));
     Ok(())
 }
@@ -1172,7 +1121,7 @@ fn documents_list(ctx: &Ctx, range: &RangeArgs) -> Result<(), CliError> {
         .take(range.limit.map(|n| n as usize).unwrap_or(usize::MAX))
         .collect();
     if !ctx.json() && docs.is_empty() {
-        ctx.note("no statements in the import folder (`uhc import check`)");
+        ctx.note(&format!("no statements in the folder (`{IMPORT_CHECK}`)"));
         return Ok(());
     }
     Paged::new("document", docs).emit(ctx.json());
@@ -1202,7 +1151,9 @@ fn find_document<'a>(book: &'a Book, q: &str) -> Result<(&'a StatementFile, Docu
     }
     match hits.len() {
         1 => Ok(hits.remove(0)),
-        0 => Err(CliError::NotFound(format!("no document {q} (`uhc documents list`)"))),
+        0 => Err(CliError::NotFound(format!(
+            "no document {q} (`{BIN} --files <DIR> documents list`)"
+        ))),
         n => Err(CliError::NotFound(format!(
             "{q} matches {n} documents; give more of the id"
         ))),
@@ -1410,6 +1361,10 @@ fn import_check(ctx: &Ctx) -> Result<(), CliError> {
 mod tests {
     use super::*;
     use crate::model::StatementFile;
+    use crate::session::{Session, SessionStore};
+    use pk_cli_auth::vault::{MemoryKeys, Vault};
+    use pk_cli_config::profile::ProfileName;
+    use pk_cli_secrets::Secret;
 
     fn book_at(path: PathBuf) -> Book {
         let text = include_str!("../tests/fixtures/eob/2026-04-30-statement.txt");
@@ -1421,6 +1376,134 @@ mod tests {
                 bytes: 1,
                 statement: crate::eob::parse(text),
             }],
+        }
+    }
+
+    /// A config with `names`, as v0.3.6 wrote them, and sessions over `keys`.
+    fn home(
+        tag: &str,
+        names: &str,
+        keys: impl pk_cli_auth::vault::KeyStore + 'static,
+    ) -> (PathBuf, ConfigStore, SessionStore) {
+        let dir = std::env::temp_dir().join(format!("uhc-app-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, format!(r#"{{"profiles":{names}}}"#)).unwrap();
+        let config = ConfigStore::new(BIN).with_override(Some(&path)).with_lock_dir(&dir);
+        let sessions = SessionStore::with_vault(Vault::new(keys, dir.join("vault")));
+        (dir, config, sessions)
+    }
+
+    fn name(name: &str) -> ProfileName {
+        ProfileName::parse(name).unwrap()
+    }
+
+    /// A sign-in stores under the config as it is once the person is done:
+    /// nothing for a profile removed meanwhile, also when one of its name was
+    /// added again, and the same entry for one renamed.
+    #[test]
+    fn a_sign_in_whose_profile_is_gone_stores_nothing() {
+        let (dir, config, sessions) = home("signin", r#"{"adult1":{},"adult2":{}}"#, MemoryKeys::new());
+        std::env::set_var("UHC_TEST_COOKIES", "dummy_a=1");
+        let words = [
+            "uhc",
+            "auth",
+            "login",
+            "--from-env",
+            "UHC_TEST_COOKIES",
+            "--user-agent",
+            "Mozilla/5.0 (test)",
+            "--no-verify",
+        ];
+        let Command::Auth(AuthCmd::Login(login)) = Cli::try_parse_from(words).unwrap().command else {
+            panic!("not auth login")
+        };
+        let started = |n: &str| configured(&config).unwrap().stored(&name(n)).unwrap();
+        let finish =
+            |who: &StoredProfile| crate::auth::login_in(&sessions, &login, who, false, true, || configured(&config));
+        let (adult1, adult2) = (started("adult1"), started("adult2"));
+        config
+            .update(|c: &mut Config| {
+                c.profiles.remove(&name("adult1"));
+                c.profiles.rename(&name("adult2"), &name("home"))
+            })
+            .unwrap();
+        let e = finish(&adult1).unwrap_err();
+        assert_eq!(e.exit_code(), 1, "{e}");
+        config
+            .update(|c: &mut Config| {
+                c.profiles.add(name("adult1"));
+                Ok(())
+            })
+            .unwrap();
+        assert!(finish(&adult1).is_err());
+        assert!(sessions.get(&adult1).unwrap().is_none());
+        assert!(sessions.get(&started("adult1")).unwrap().is_none());
+
+        finish(&adult2).unwrap();
+        assert!(sessions.get(&started("home")).unwrap().is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A keychain that would ask: a read of it fails the test.
+    struct WouldAsk;
+    impl pk_cli_auth::vault::KeyStore for WouldAsk {
+        fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
+            panic!("the keychain item {account} was read, which can raise a dialog")
+        }
+        fn set(&self, account: &str, _: &Secret) -> Result<(), CliError> {
+            panic!("the keychain item {account} was written")
+        }
+        fn delete(&self, account: &str) -> Result<bool, CliError> {
+            panic!("the keychain item {account} was deleted")
+        }
+    }
+
+    /// `profiles remove` deletes the profile's session and no other's with
+    /// the vault's key lost, and without a read that could raise a dialog.
+    #[test]
+    fn removing_a_profile_needs_no_key() {
+        let both = r#"{"adult1":{},"adult2":{}}"#;
+        for lost in [true, false] {
+            let keys = std::sync::Arc::new(MemoryKeys::new());
+            let (dir, config, sessions) = home("remove", both, keys.clone());
+            let stored = |n: &str| configured(&config).unwrap().stored(&name(n)).unwrap();
+            let (gone, stays) = (stored("adult1"), stored("adult2"));
+            for who in [&gone, &stays] {
+                let session = Session::new(Secret::new("dummy_a=1"), None);
+                sessions.put(who, &session).unwrap();
+            }
+            let vault = dir.join("vault");
+            let later = if lost {
+                keys.forget();
+                SessionStore::with_vault(Vault::new(keys.clone(), &vault))
+            } else {
+                SessionStore::with_vault(Vault::new(WouldAsk, &vault))
+            };
+            let reads = keys.reads();
+            let drop_entry = || {
+                config.update(|c: &mut Config| {
+                    c.profiles.remove(&name("adult1"));
+                    Ok(())
+                })
+            };
+            crate::auth::remove_from(&later, &gone, |_| Ok(true), &drop_entry).unwrap();
+            assert_eq!(keys.reads(), reads, "lost: {lost}");
+            let names: Vec<String> = configured(&config).unwrap().names().map(ToString::to_string).collect();
+            assert_eq!(names, ["adult2"]);
+            // The store that still has the key cached sees what is left.
+            assert!(sessions.get(&gone).unwrap().is_none());
+            let entries = std::fs::read_dir(&vault).unwrap();
+            let left = entries.filter(|f| {
+                let file = f.as_ref().unwrap().file_name();
+                !file.to_string_lossy().starts_with('.')
+            });
+            assert_eq!(left.count(), 1);
+            if !lost {
+                assert!(sessions.get(&stays).unwrap().is_some());
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
         }
     }
 

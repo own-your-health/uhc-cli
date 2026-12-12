@@ -1,0 +1,9 @@
+{
+  "synthetic": "Written by uhc v0.3.6's own code (SessionStore::put, grants::save) with dummy values. vault_key is the keychain item, made for this file.",
+  "config": "{\n  \"import_dir\": \"/nowhere/statements\",\n  \"profiles\": {\n    \"adult1\": {\n      \"grants\": [\n        {\n          \"organization\": \"uhc\",\n          \"patient\": \"m5a5d2d719c39\",\n          \"label\": \"Kit\"\n        },\n        {\n          \"organization\": \"uhc\",\n          \"patient\": \"m77978e39e4cb\"\n        }\n      ]\n    },\n    \"adult2\": {}\n  }\n}",
+  "vault_key": "{\"format\":1,\"key\":\"96bc8c963dcd018d9bf2a224f8eee4b1ba990f6aab13e4c7bce06390c23fd305\"}",
+  "vault": {
+    ".key.id": "MzUyNmYwOGQyNjlmN2RlYzhlZWM0MjYzNGQwNjhlZWQ=",
+    "715018c5412f07e403e79a51da5a8b0e112b96f176e5e550f40cca508494431b.pkv": "UEtWMX7rvDfEzAcdGH/ogh7Xi0br88T7LWlnOMiiOYHL+23S2bbr7Egz69PjjePEX1zVGXcUCyJq2K+G6l87x8thVS09TyqICMQ/hcjaYynxFT83QV345sgdtjbcgdGjoDdzLJEsBLt4NGhB6+bBBlzuk0QoEmsA2Un8rwPa/u2xUgxTS2nw61ZGW/G7qniq8sYVYWZ7/D/Ui5UiGoTXKO+D8Q3fXWHZ/lgWKuKsqYovfp9XB45xD0JtBRiIcGj3k2qCjTyCUHKp4IM3sXdE5X3Hm3YhwdqxRoJk2JjJ33wmYwSOhbQTOLtEmqkoKQzRKsfl+lFIrL/YB8PTBr2ZAyhX78cXDenAyRdSlU+j"
+  }
+}

@@ -5,9 +5,8 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
 
 ## What uhc touches
 
-- Reads the PDFs in the folder given with `--files` (or `import check`'s
-  configured folder; one level of subfolders,
-  symlinks not followed, 32 MiB per file) and runs the local `pdftotext` on
+- Reads the PDFs in the folder given with `--files` (one level of
+  subfolders, symlinks not followed, 32 MiB per file) and runs the local `pdftotext` on
   each (60-second limit, 20 MB of text). No shell is involved.
 - Writes only where asked: `documents download` (owner-only 0600 files,
   never replacing one without `--overwrite`) and `records export -o`
@@ -27,23 +26,39 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   the command has succeeded, unless a newer sign-in replaced the stored
   session meanwhile. A failed write-back is a warning on stderr, not an
   error.
+- Reads a member's records only from the source named on the command line:
+  `--profile <NAME>` or `--files <DIR>`. No variable, setting or default
+  stands in for either, and without one a command stops before it reads the
+  keychain or makes a request.
 - Stores one credential per profile, its member-site session: the
   `Cookie` header, the browser's user agent and the capture time, as the
-  vault entry `<profile>/session`. The vault (`pk_cli_auth::vault`) is
+  vault entry `<storage name>/session`. The vault (`pk_cli_auth::vault`) is
   encrypted owner-only files under `~/.config/uhc/vault/`, with one key in
   the keychain (service `piekstra.uhc`, account `vault-key`). A session never
   goes on a command line or into a log.
 - Keeps one Chrome profile per uhc profile for `auth login --browser`, so
   the site remembers the device:
-  `~/Library/Application Support/piekstra.uhc/browser-profile-<profile>`
+  `~/Library/Application Support/piekstra.uhc/browser-profile-<storage name>`
   (under `$XDG_DATA_HOME` on Linux), owner-only (`0700`, a launch is refused
   otherwise). It holds the site's cookies, which Chrome encrypts, and its
   site storage and the window's history, which only the mode protects.
   `--fresh-profile` signs in without it.
-- `auth logout --profile <NAME>` and `profiles remove <NAME>` remove that
-  profile's session, then its Chrome profile. `auth reset` removes every
-  session and the vault key.
-- The config file holds the import folder's path and the profile names.
+- `auth logout --profile <NAME>` removes the profile's session, then its
+  Chrome profile. With Chrome open on that profile the session is gone and
+  the Chrome profile stays, and the command says so.
+- `profiles remove <NAME>` removes the Chrome profile first, then the
+  session, then the profile from the config. With Chrome open on it, it
+  refuses and removes nothing.
+- `auth reset` removes every session and the vault key, and no Chrome
+  profile.
+- A profile's storage name is the name it was added with, followed by 16
+  random hex digits if a release after v0.3.6 added it. `profiles rename`
+  does not change it, so both stay where they are. `profiles leftovers` lists
+  what is kept under a storage name that no profile in the config has, and
+  `--remove` deletes it after asking.
+- The config file (`~/.config/uhc/config.json`, owner-only) holds the profile
+  names and, for each, its members' ids and the labels you gave them.
+  `config.json.lock` and `token-refresh.lock` beside it are empty.
 
 ## What uhc never does
 
