@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking: every command that reads records or uses a sign-in names its
+  source on the command line.** `--profile <NAME>` or `--files <DIR>`;
+  without one it is exit 2, listing the configured profiles, before the
+  keychain is read or a request made.
+  - `UHC_PROFILE`, `UHC_FILES` and `UHC_IMPORT_DIR` are no longer read. A
+    script that set one passes the flag instead. `--dir` still works for
+    `--files`.
+  - `import check` needs `--files <DIR>`. `config set import_dir` is exit 2,
+    and a folder it stored earlier is not read; `config unset import_dir`
+    removes it.
+  - `--files` and `--profile` together are always exit 2. A flag used to win
+    over the other source's variable.
+  - With no source named, the error's message lists the configured profiles
+    as well as `--files`, and its wording changed. Its code (`usage`) did
+    not.
+- `profiles rename <FROM> <TO>` (`profile-change/v1`): the stored session,
+  the members' labels and the kept browser profile move to the new name.
+  Close that profile's Chrome window first.
+- Two uhc commands that change the config at once both land (one could undo
+  the other). A command that waits 10 seconds for the other is exit 5 and
+  has changed nothing.
+- `auth login` stores nothing when its profile was renamed or removed while
+  you signed in.
+- cli-common v0.51.0 and medical-common v0.6.15 (were v0.33.5 and v0.6.10).
+  Building needs Rust 1.89.
+
+Upgrading: sign-ins, profiles and labels stay as they are, with the same
+vault files and the same keychain item. As after any upgrade, macOS may ask
+once for that item. Change scripts that relied on a variable or on
+`import_dir` first: v0.3.6 already takes both flags.
+
+Rolling back: install v0.3.6. It reads the same config, vault and browser
+profiles, a renamed profile under its new name, and `import_dir` again if it
+was not unset. It ignores `config.json.lock`.
+
 ## v0.3.6
 
 - Licensed under AGPL-3.0-only from this release; releases up to and

@@ -327,7 +327,7 @@ impl Client {
         let what = &answer.what;
         if !answer.content_type.as_deref().is_some_and(|t| t.contains("json")) {
             return Err(CliError::Upstream(format!(
-                "{what} answered HTTP {} with {}, not JSON; `{BIN} documents download` saves a document's PDF",
+                "{what} answered HTTP {} with {}, not JSON; `{BIN} --profile <NAME> documents download` saves a document's PDF",
                 answer.status,
                 answer.content_type.as_deref().unwrap_or("no content type")
             )));
@@ -470,7 +470,7 @@ pub fn api_request(method: ApiMethod, path: &str, data: Option<&str>) -> Result<
     match method {
         ApiMethod::Get if data.is_some() => Err(CliError::Usage("a GET takes no --data".into())),
         ApiMethod::Get if route.contains("graphql") => Err(CliError::Usage(format!(
-            "{READ_ONLY}; POST the query: `{BIN} api POST {path} --data '{{\"query\": \"query ...\"}}'`"
+            "{READ_ONLY}; POST the query: `{BIN} --profile <NAME> api POST {path} --data '{{\"query\": \"query ...\"}}'`"
         ))),
         ApiMethod::Get => Ok(ApiRequest::Get(path)),
         ApiMethod::Post if !route.ends_with("/graphql") => Err(CliError::Usage(READ_ONLY.into())),

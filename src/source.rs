@@ -1,60 +1,26 @@
-//! Which source a command reads, and as which profile.
+//! Which source a command reads, and as which profile (medical-common
+//! DESIGN.md §1.1). Both are named on the command line and nowhere else: no
+//! environment variable, setting or default stands in for either flag.
 //!
-//! - The files source applies only when it is named: `--files <DIR>` or
-//!   `UHC_FILES` (the family's spelling, medical-common DESIGN.md §1.1), or
-//!   their older names `--dir` and `UHC_IMPORT_DIR`. Otherwise a command that can read
-//!   either reads the member site as the profile `--profile <NAME>` (or
-//!   `UHC_PROFILE`) names, and a missing profile is exit 2. No flag never
-//!   means the files.
-//! - A flag on the command line wins over the other source's variable;
-//!   both flags, or both variables and neither flag, are exit 2.
+//! - A command that reads records takes exactly one of `--files <DIR>` (the
+//!   downloaded statements) and `--profile <NAME>` (the member site). Both
+//!   or neither is exit 2, and no flag never means the files.
+//! - A command about a sign-in takes `--profile`, and `import check` takes
+//!   `--files`.
 //! - A profile must be configured (`uhc profiles add <NAME>`):
-//!   [`resolve_profile`] is `pk_cli_config::profile::resolve`, so a missing,
-//!   malformed or unknown name is exit 2 listing the configured ones, and a
-//!   lone profile is never picked.
-//! - The commands that need no sign-in (`import check`, `info`, `config`,
-//!   `profiles`, `auth reset`, `self-update`, `completions`) take no
-//!   `--profile`.
+//!   `pk_med_records::require_profile` makes a missing, malformed or unknown
+//!   name exit 2 listing the configured ones, and never picks a lone one.
+//! - The commands that need neither ([`no_profile`]) refuse `--profile`.
+//!
+//! `tests/profile_required.rs` holds every command to one of these.
 
 use std::path::PathBuf;
 
-use clap::parser::ValueSource;
-use clap::ArgMatches;
-use pk_cli_config::profile::{self, ProfileName, Profiles};
+use pk_cli_config::profile::{ProfileName, Profiles};
 use pk_cli_core::CliError;
+use pk_med_records::EarlierSignIns;
 
 use crate::cli::{Cli, BIN};
-
-pub const PROFILE_ENV: &str = "UHC_PROFILE";
-pub const DIR_ENV: &str = "UHC_FILES";
-/// [`DIR_ENV`]'s name before the family named it.
-pub const OLD_DIR_ENV: &str = "UHC_IMPORT_DIR";
-
-/// [`OLD_DIR_ENV`] (`old`), read when neither `--files` nor [`DIR_ENV`]
-/// named a folder. With both variables set, the flag decides when given;
-/// otherwise two different folders are exit 2.
-pub fn old_dir_variable(cli: &mut Cli, old: Option<PathBuf>) -> Result<(), CliError> {
-    let Some(old) = old.filter(|p| !p.as_os_str().is_empty()) else {
-        return Ok(());
-    };
-    match &cli.dir {
-        None => {
-            cli.dir = Some(old);
-            Ok(())
-        }
-        Some(_) if cli.given.dir_flag => Ok(()),
-        Some(dir) if *dir == old => Ok(()),
-        Some(_) => Err(CliError::Usage(format!(
-            "{DIR_ENV} and {OLD_DIR_ENV} name different folders; unset {OLD_DIR_ENV}, which {DIR_ENV} replaces"
-        ))),
-    }
-}
-
-/// The profile a command signs in as: `given` (the flag, or clap's value
-/// from `UHC_PROFILE`), which must be configured.
-pub fn resolve_profile(given: Option<&str>, configured: &Profiles) -> Result<ProfileName, CliError> {
-    profile::resolve(given.filter(|g| !g.is_empty()), PROFILE_ENV, configured, BIN)
-}
 
 /// Where a command reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,70 +31,62 @@ pub enum Source {
     Site(ProfileName),
 }
 
-/// Whether `--profile` and `--dir` were given on the command line rather
-/// than through their variables.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Given {
-    pub profile_flag: bool,
-    pub dir_flag: bool,
-}
-
-impl Given {
-    pub fn of(matches: &ArgMatches) -> Given {
-        let flag = |id: &str| {
-            let mut m = matches;
-            let mut on_line = m.value_source(id) == Some(ValueSource::CommandLine);
-            // A global flag given after a subcommand is that subcommand's.
-            while let Some((_, sub)) = m.subcommand() {
-                m = sub;
-                on_line |= m.value_source(id) == Some(ValueSource::CommandLine);
-            }
-            on_line
-        };
-        Given {
-            profile_flag: flag("profile"),
-            dir_flag: flag("dir"),
-        }
-    }
+fn require(given: Option<&str>, configured: &Profiles) -> Result<ProfileName, CliError> {
+    pk_med_records::require_profile(given, configured, BIN, EarlierSignIns::Never)
 }
 
 /// The source of a command that reads either.
 pub fn source(cli: &Cli, configured: &Profiles) -> Result<Source, CliError> {
-    let given = cli.given;
-    let profile = cli.profile.as_deref().filter(|p| !p.is_empty());
+    let profile = cli.profile.profile.as_deref();
     match (profile, &cli.dir) {
-        (Some(_), Some(_)) if given.profile_flag && given.dir_flag => Err(CliError::Usage(
+        (Some(_), Some(_)) => Err(CliError::Usage(
             "--profile reads the member site and --files the downloaded statements; give one".into(),
         )),
-        (Some(p), Some(_)) if given.profile_flag => Ok(Source::Site(resolve_profile(Some(p), configured)?)),
-        (Some(_), Some(d)) if given.dir_flag => Ok(Source::Files(d.clone())),
-        (Some(_), Some(_)) => Err(CliError::Usage(format!(
-            "{PROFILE_ENV} and {DIR_ENV} both name a source; pass --profile <NAME> or --files <DIR> to choose"
-        ))),
-        (Some(p), None) => Ok(Source::Site(resolve_profile(Some(p), configured)?)),
-        (None, Some(d)) => Ok(Source::Files(d.clone())),
-        (None, None) => Err(CliError::Usage(format!(
-            "say where to read: --profile <NAME> for the member site (signed in with `{BIN} auth login --browser \
-             --profile <NAME>`), or --files <DIR> for the EOB statements downloaded into a folder"
-        ))),
+        (None, Some(dir)) => Ok(Source::Files(dir.clone())),
+        (given, None) => require(given, configured).map(Source::Site).map_err(|e| {
+            if given.is_some_and(|g| !g.is_empty()) {
+                return e;
+            }
+            // The other way to run it, beside the configured profiles.
+            let remedy = e.remedy().map(str::to_string);
+            let both = CliError::Usage(format!(
+                "{}; or pass `--files <DIR>` to read the EOB statements downloaded into a folder",
+                e.message()
+            ));
+            match remedy {
+                Some(r) => both.with_remedy(r),
+                None => both,
+            }
+        }),
     }
 }
 
 /// The profile of a command that only the member site has (`auth login`,
 /// `status`, `logout`, `api`).
 pub fn site_profile(cli: &Cli, configured: &Profiles) -> Result<ProfileName, CliError> {
-    if cli.given.dir_flag {
+    if cli.dir.is_some() {
         return Err(CliError::Usage(
             "the sign-in is the member site's; --files reads downloaded statements and needs none".into(),
         ));
     }
-    resolve_profile(cli.profile.as_deref(), configured)
+    require(cli.profile.profile.as_deref(), configured)
 }
 
-/// For a command that needs no sign-in: `--profile` on its command line is
-/// exit 2, and `UHC_PROFILE` is not read.
+/// The folder of a command that only the files source has (`import check`).
+pub fn files_only(cli: &Cli, command: &str) -> Result<PathBuf, CliError> {
+    no_profile(cli, command)?;
+    match &cli.dir {
+        Some(dir) => Ok(dir.clone()),
+        None => Err(CliError::Usage(format!(
+            "`{BIN} {command}` needs `--files <DIR>`: the folder your EOB statements from myuhc.com are \
+             downloaded into"
+        ))),
+    }
+}
+
+/// For a command that needs no sign-in: `--profile` is exit 2.
 pub fn no_profile(cli: &Cli, command: &str) -> Result<(), CliError> {
-    if cli.given.profile_flag {
+    if cli.profile.profile.is_some() {
         return Err(CliError::Usage(format!(
             "`{BIN} {command}` needs no sign-in and takes no --profile"
         )));
@@ -139,13 +97,10 @@ pub fn no_profile(cli: &Cli, command: &str) -> Result<(), CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::{CommandFactory, FromArgMatches};
+    use clap::Parser;
 
     fn parse(args: &[&str]) -> Cli {
-        let matches = Cli::command().try_get_matches_from(args).unwrap();
-        let mut cli = Cli::from_arg_matches(&matches).unwrap();
-        cli.given = Given::of(&matches);
-        cli
+        Cli::try_parse_from(args).unwrap()
     }
 
     fn configured(names: &[&str]) -> Profiles {
@@ -156,89 +111,46 @@ mod tests {
         p
     }
 
-    /// UHC_IMPORT_DIR, UHC_FILES' older name, fills in only what neither
-    /// --files nor UHC_FILES gave; two different folders are exit 2.
     #[test]
-    fn the_old_files_variable_is_a_fallback() {
-        let old = || Some(PathBuf::from("/tmp/old"));
-        let mut cli = parse(&["uhc", "claims", "list"]);
-        cli.dir = None;
-        old_dir_variable(&mut cli, old()).unwrap();
-        assert_eq!(
-            source(&cli, &Profiles::new()).unwrap(),
-            Source::Files("/tmp/old".into())
-        );
-
-        let mut cli = parse(&["uhc", "claims", "list", "--files", "/tmp/flag"]);
-        old_dir_variable(&mut cli, old()).unwrap();
-        assert_eq!(
-            cli.dir.as_deref(),
-            Some(std::path::Path::new("/tmp/flag")),
-            "the flag wins"
-        );
-
-        // As if UHC_FILES had given a folder.
-        let mut cli = parse(&["uhc", "claims", "list"]);
-        cli.dir = Some("/tmp/new".into());
-        assert_eq!(old_dir_variable(&mut cli, old()).unwrap_err().exit_code(), 2);
-        cli.dir = Some("/tmp/old".into());
-        old_dir_variable(&mut cli, old()).unwrap();
-
-        let mut cli = parse(&["uhc", "claims", "list"]);
-        cli.dir = None;
-        old_dir_variable(&mut cli, Some(PathBuf::new())).unwrap();
-        assert!(cli.dir.is_none(), "an empty variable names nothing");
-    }
-
-    /// Before or after the subcommand, a flag is the command line's; the
-    /// variables are not (clap fills the values from them, so the tests
-    /// set them through clap's own fields).
-    #[test]
-    fn a_flag_counts_wherever_it_is_given() {
-        let cli = parse(&["uhc", "--profile", "adult1", "claims", "list"]);
-        assert!(cli.given.profile_flag && !cli.given.dir_flag);
-        let cli = parse(&["uhc", "claims", "list", "--profile", "adult1"]);
-        assert!(cli.given.profile_flag);
-        let cli = parse(&["uhc", "claims", "list", "--files", "/tmp/x"]);
-        assert!(cli.given.dir_flag && !cli.given.profile_flag);
-        assert_eq!(source(&cli, &Profiles::new()).unwrap(), Source::Files("/tmp/x".into()));
-        let cli = parse(&["uhc", "--dir", "/tmp/x", "claims", "list"]);
-        assert!(cli.given.dir_flag);
-    }
-
-    #[test]
-    fn the_source_is_named_never_assumed() {
+    fn the_source_is_the_flag_given_before_or_after_the_command() {
         let p = configured(&["adult1", "adult2"]);
-        let mut cli = parse(&["uhc", "claims", "list"]);
-        cli.profile = None;
-        cli.dir = None;
-        assert_eq!(source(&cli, &p).unwrap_err().exit_code(), 2);
-
-        let cli = parse(&["uhc", "--profile", "adult1", "claims", "list"]);
-        assert_eq!(
-            source(&cli, &p).unwrap(),
-            Source::Site(ProfileName::parse("adult1").unwrap())
-        );
-
-        let cli = parse(&["uhc", "--profile", "adult1", "--files", "/tmp/x", "claims", "list"]);
-        assert_eq!(source(&cli, &p).unwrap_err().exit_code(), 2);
-
-        // A flag wins over the other source's variable.
-        let mut cli = parse(&["uhc", "--profile", "adult1", "claims", "list"]);
-        cli.dir = Some("/tmp/from-env".into());
-        assert!(matches!(source(&cli, &p).unwrap(), Source::Site(_)));
-        let mut cli = parse(&["uhc", "--files", "/tmp/x", "claims", "list"]);
-        cli.profile = Some("from-env".into());
-        assert_eq!(source(&cli, &p).unwrap(), Source::Files("/tmp/x".into()));
-        // Both variables and no flag: no guess.
-        let mut cli = parse(&["uhc", "claims", "list"]);
-        cli.profile = Some("adult1".into());
-        cli.dir = Some("/tmp/from-env".into());
-        assert_eq!(source(&cli, &p).unwrap_err().exit_code(), 2);
+        let site = Source::Site(ProfileName::parse("adult1").unwrap());
+        let files = Source::Files("/tmp/x".into());
+        for (args, want) in [
+            (&["uhc", "--profile", "adult1", "claims", "list"], &site),
+            (&["uhc", "claims", "list", "--profile", "adult1"], &site),
+            (&["uhc", "--files", "/tmp/x", "claims", "list"], &files),
+            (&["uhc", "claims", "list", "--files", "/tmp/x"], &files),
+            (&["uhc", "--dir", "/tmp/x", "claims", "list"], &files),
+        ] {
+            assert_eq!(&source(&parse(args), &p).unwrap(), want, "{args:?}");
+        }
     }
 
-    /// Malformed or not configured is exit 2 naming the configured ones; a
-    /// lone profile is never picked for a command that names none.
+    /// Neither flag, both, or an empty profile is exit 2, and neither names both
+    /// ways to run the command and the configured profiles.
+    #[test]
+    fn the_source_is_never_assumed() {
+        for names in [&["adult1"][..], &["adult1", "adult2"]] {
+            let p = configured(names);
+            for args in [&["uhc", "claims", "list"][..], &["uhc", "claims", "list", "--profile="]] {
+                let e = source(&parse(args), &p).unwrap_err();
+                assert_eq!(e.exit_code(), 2);
+                for want in ["--profile <NAME>", "--files <DIR>", &names.join(", ")] {
+                    assert!(e.message().contains(want), "{want}: {e}");
+                }
+            }
+            for args in [
+                &["uhc", "claims", "list", "--profile", "adult1", "--files", "/tmp/x"][..],
+                &["uhc", "claims", "list", "--profile=", "--files", "/tmp/x"],
+            ] {
+                assert_eq!(source(&parse(args), &p).unwrap_err().exit_code(), 2, "{args:?}");
+            }
+        }
+    }
+
+    /// Malformed or not configured is exit 2 naming the configured ones, or
+    /// with none, `profiles add`, the one way uhc makes a profile.
     #[test]
     fn a_profile_must_be_configured() {
         let one = configured(&["adult1"]);
@@ -248,30 +160,24 @@ mod tests {
         }
         let cli = parse(&["uhc", "--profile", "adult3", "claims", "list"]);
         assert!(source(&cli, &one).unwrap_err().to_string().contains("adult1"));
-        let mut cli = parse(&["uhc", "auth", "status"]);
-        cli.profile = None;
-        let e = site_profile(&cli, &one).unwrap_err();
-        assert_eq!(e.exit_code(), 2);
-        assert!(e.to_string().contains("adult1"), "{e}");
-        let e = site_profile(&cli, &Profiles::new()).unwrap_err();
-        assert!(e.remedy().unwrap().contains("uhc profiles add"), "{e}");
+        let e = source(&cli, &Profiles::new()).unwrap_err();
+        assert_eq!(e.remedy(), Some("add one with `uhc profiles add adult3`"));
+        let e = site_profile(&parse(&["uhc", "auth", "status"]), &Profiles::new()).unwrap_err();
+        assert_eq!(e.remedy(), Some("add one with `uhc profiles add <NAME>`"));
     }
 
     #[test]
-    fn sign_in_commands_need_a_profile_and_no_folder() {
+    fn each_kind_of_command_refuses_the_other_flag() {
         let p = configured(&["adult1"]);
         let cli = parse(&["uhc", "auth", "status", "--profile", "adult1"]);
         assert_eq!(site_profile(&cli, &p).unwrap().as_str(), "adult1");
+        assert_eq!(no_profile(&cli, "info").unwrap_err().exit_code(), 2);
+        assert_eq!(files_only(&cli, "import check").unwrap_err().exit_code(), 2);
         let cli = parse(&["uhc", "--files", "/tmp/x", "auth", "status", "--profile", "adult1"]);
         assert_eq!(site_profile(&cli, &p).unwrap_err().exit_code(), 2);
-    }
-
-    #[test]
-    fn commands_without_a_sign_in_take_no_profile_flag() {
-        let cli = parse(&["uhc", "--profile", "adult1", "info"]);
-        assert_eq!(no_profile(&cli, "info").unwrap_err().exit_code(), 2);
-        let mut cli = parse(&["uhc", "info"]);
-        cli.profile = Some("from-env".into());
-        no_profile(&cli, "info").unwrap();
+        let cli = parse(&["uhc", "--files", "/tmp/x", "import", "check"]);
+        assert_eq!(files_only(&cli, "import check").unwrap(), PathBuf::from("/tmp/x"));
+        let e = files_only(&parse(&["uhc", "import", "check"]), "import check").unwrap_err();
+        assert!(e.exit_code() == 2 && e.message().contains("--files <DIR>"), "{e}");
     }
 }

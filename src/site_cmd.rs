@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pk_cli_config::profile::ProfileName;
+use pk_cli_config::ConfigStore;
 use pk_cli_core::{output, CliError, Paged};
 use pk_cli_documents::{fs_safe, Document, DownloadBatch, SavedDocument, SkippedDocument};
 use pk_med_records::{stream::skip, RawResource, RecordsWriter, Skip};
@@ -37,6 +38,8 @@ const IN_PROCESS: &str = "in_process";
 /// Where the site commands keep sessions and what they read.
 pub struct Env {
     pub sessions: SessionStore,
+    /// uhc's config, whose profiles hold the grants.
+    pub config: ConfigStore,
     /// The site's origin, or a test's loopback server.
     pub base: String,
     /// The least time between one answer and the next request.
@@ -47,9 +50,10 @@ pub struct Env {
 
 impl Env {
     /// The binary's: the vault, member.uhc.com, one request a second.
-    pub fn for_binary() -> Result<Env, CliError> {
+    pub fn for_binary(cli: &Cli) -> Result<Env, CliError> {
         Ok(Env {
             sessions: SessionStore::open()?,
+            config: crate::app::config_store(cli),
             base: crate::client::BASE.into(),
             pace: crate::client::PACE,
             today: None,
@@ -60,6 +64,7 @@ impl Env {
 struct Ctx<'a> {
     cli: &'a Cli,
     site: Site<'a>,
+    config: &'a ConfigStore,
     profile: &'a ProfileName,
 }
 
@@ -109,7 +114,7 @@ fn emit_list(
 pub fn run(cli: &Cli, env: &Env, profile: &ProfileName, out: &mut dyn Write) -> Result<i32, CliError> {
     // Reads only the config: no request, no secret (medical-common DESIGN §1).
     if let Command::Patients(PatientsCmd::Label(args)) = &cli.command {
-        return label(cli, profile, args, out).map(|()| 0);
+        return label(cli, &env.config, profile, args, out).map(|()| 0);
     }
     if let Command::Records(RecordsCmd::Export(args)) = &cli.command {
         export_args(cli, args)?;
@@ -138,7 +143,12 @@ pub fn run(cli: &Cli, env: &Env, profile: &ProfileName, out: &mut dyn Write) -> 
     if let Some(day) = &env.today {
         site = site.as_of(day);
     }
-    let ctx = Ctx { cli, site, profile };
+    let ctx = Ctx {
+        cli,
+        site,
+        config: &env.config,
+        profile,
+    };
     let code = match &cli.command {
         Command::Patients(PatientsCmd::List) => patients(&ctx, out).map(|()| 0),
         Command::Claims(ClaimsCmd::List(args)) => claims_list(&ctx, args, out).map(|()| 0),
@@ -170,16 +180,11 @@ pub fn run(cli: &Cli, env: &Env, profile: &ProfileName, out: &mut dyn Write) -> 
 /// [`run`] for a command line, resolving its source as the binary does:
 /// for the in-process tests.
 pub fn run_args(cli: &Cli, env: &Env, out: &mut dyn Write) -> Result<i32, CliError> {
-    let store = pk_cli_config::ConfigStore::new(BIN).with_override(cli.config.clone());
-    let profiles = store.load::<crate::app::Config>()?.profiles;
+    let profiles = env.config.load::<crate::app::Config>()?.profiles;
     match crate::source::source(cli, &profiles)? {
         crate::source::Source::Site(profile) => run(cli, env, &profile, out),
         crate::source::Source::Files(_) => Err(CliError::Usage("a member-site command takes --profile".into())),
     }
-}
-
-fn config_store(cli: &Cli) -> pk_cli_config::ConfigStore {
-    pk_cli_config::ConfigStore::new(BIN).with_override(cli.config.clone())
 }
 
 /// Record a grant for each of `members` the profile has none for, so
@@ -188,8 +193,7 @@ fn config_store(cli: &Cli) -> pk_cli_config::ConfigStore {
 /// not fail on the profile's settings, which only `patients label` must
 /// read.
 fn labelled(ctx: &Ctx, members: &mut [Member]) -> Result<(), CliError> {
-    let store = config_store(ctx.cli);
-    let (config, mut settings) = match grants::load(&store, ctx.profile) {
+    let mut settings = match grants::load(ctx.config, ctx.profile) {
         Ok(loaded) => loaded,
         Err(e) => {
             eprintln!(
@@ -199,10 +203,11 @@ fn labelled(ctx: &Ctx, members: &mut [Member]) -> Result<(), CliError> {
             return Ok(());
         }
     };
-    if settings.record(members.iter().map(|m| m.id.as_str())) {
+    let ids = || members.iter().map(|m| m.id.as_str());
+    if settings.record(ids()) {
         // The members were read; a config that cannot be written costs only
         // the next `patients label` a `patients list` first.
-        if let Err(e) = grants::save(&store, config, ctx.profile, &settings) {
+        if let Err(e) = grants::update(ctx.config, ctx.profile, |now| Ok(now.record(ids()))) {
             eprintln!("warning: the profile's members were not recorded: {}", e.message());
         }
     }
@@ -241,33 +246,32 @@ fn member<'a>(members: &'a [Member], q: &str) -> Result<&'a Member, CliError> {
 /// `patients label`: set or clear the household's label for one member of
 /// `profile`, in its grant (medical-common DESIGN §1). Errors name no member
 /// and do not repeat `--patient` (§1.3).
-fn label(cli: &Cli, profile: &ProfileName, args: &PatientsLabelArgs, out: &mut dyn Write) -> Result<(), CliError> {
+fn label(
+    cli: &Cli,
+    config: &ConfigStore,
+    profile: &ProfileName,
+    args: &PatientsLabelArgs,
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
     let who = if args.clear { None } else { args.who.as_deref() };
     if who.is_some_and(|w| w.trim().is_empty()) {
         return Err(CliError::Usage("the label is empty".into()));
     }
-    let store = config_store(cli);
-    let (config, mut settings) = grants::load(&store, profile)?;
-    if !config.profiles.contains(profile) {
-        return Err(CliError::NotFound(format!("no profile `{profile}`"))
-            .with_remedy(format!("`{BIN} profiles list` shows the configured ones")));
-    }
-    if settings.grants.is_empty() {
-        return Err(
-            CliError::NotFound(format!("profile `{profile}` has no members recorded yet")).with_remedy(format!(
-                "`{BIN} --profile {profile} patients list` reads them from the site"
-            )),
-        );
-    }
-    let i = settings.find(&args.patient).ok_or_else(|| {
-        CliError::NotFound(format!("no member of profile `{profile}` has that id or label"))
-            .with_remedy(format!("`{BIN} --profile {profile} patients list` lists them"))
+    let (grant, changed) = grants::update(config, profile, |settings| {
+        if settings.grants.is_empty() {
+            return Err(
+                CliError::NotFound(format!("profile `{profile}` has no members recorded yet")).with_remedy(format!(
+                    "`{BIN} --profile {profile} patients list` reads them from the site"
+                )),
+            );
+        }
+        let i = settings.find(&args.patient).ok_or_else(|| {
+            CliError::NotFound(format!("no member of profile `{profile}` has that id or label"))
+                .with_remedy(format!("`{BIN} --profile {profile} patients list` lists them"))
+        })?;
+        let changed = settings.set_label(i, who)?;
+        Ok((settings.grants[i].clone(), changed))
     })?;
-    let changed = settings.set_label(i, who)?;
-    let grant = settings.grants[i].clone();
-    if changed {
-        grants::save(&store, config, profile, &settings)?;
-    }
     if cli.common.json {
         let item = pk_med_records::PatientContext {
             id: grant.patient.clone(),
@@ -350,7 +354,12 @@ fn claims_get(ctx: &Ctx, q: &str, out: &mut dyn Write) -> Result<(), CliError> {
         .iter()
         .find(|c| c.id == q || c.claim_number.as_deref() == Some(q))
         .cloned()
-        .ok_or_else(|| CliError::NotFound(format!("no claim {q} on the member site (`uhc claims list`)")))?;
+        .ok_or_else(|| {
+            CliError::NotFound(format!(
+                "no claim {q} on the member site (`{BIN} --profile {} claims list`)",
+                ctx.profile
+            ))
+        })?;
     ctx.site.detail(&house, &mut c)?;
     let v = claim_json(&c, true);
     if ctx.json() {
@@ -451,7 +460,7 @@ fn documents_list(ctx: &Ctx, range: &pk_cli_core::RangeArgs, out: &mut dyn Write
 
 /// The document a `documents list` id names, all of it or a prefix of it or
 /// of the site's document id (6 characters or more).
-fn find_document<'a>(docs: &'a [SiteDocument], q: &str) -> Result<&'a SiteDocument, CliError> {
+fn find_document<'a>(docs: &'a [SiteDocument], q: &str, profile: &ProfileName) -> Result<&'a SiteDocument, CliError> {
     let q = q.trim().to_ascii_lowercase();
     if q.len() < 6 {
         return Err(CliError::Usage("give at least 6 characters of the document id".into()));
@@ -465,7 +474,9 @@ fn find_document<'a>(docs: &'a [SiteDocument], q: &str) -> Result<&'a SiteDocume
         .collect();
     match hits.as_slice() {
         [one] => Ok(one),
-        [] => Err(CliError::NotFound(format!("no document {q} (`uhc documents list`)"))),
+        [] => Err(CliError::NotFound(format!(
+            "no document {q} (`{BIN} --profile {profile} documents list`)"
+        ))),
         many => Err(CliError::NotFound(format!(
             "{q} matches {} documents; give more of the id",
             many.len()
@@ -515,7 +526,7 @@ fn documents_download(ctx: &Ctx, args: &DownloadArgs, out: &mut dyn Write) -> Re
         return Ok(());
     }
     let id = args.id.as_deref().expect("clap requires an id without --all");
-    let d = find_document(&docs, id)?;
+    let d = find_document(&docs, id, ctx.profile)?;
     let row = document_row(d);
     let target = match args.output.as_deref() {
         Some(p) if p.as_os_str() == "-" => None,

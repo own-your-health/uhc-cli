@@ -5,7 +5,7 @@
 //! label only once the household gives it one.
 //!
 //! Grants live in the profile's settings in uhc's config, which
-//! `ConfigStore::save` writes owner-only and atomically: the labels name the
+//! `ConfigStore::update` writes owner-only and atomically: the labels name the
 //! household's members.
 
 use pk_cli_config::profile::ProfileName;
@@ -125,22 +125,26 @@ fn valid_label(who: &str) -> Result<String, CliError> {
     Ok(who.to_string())
 }
 
-/// uhc's config and `profile`'s settings in it.
-pub fn load(store: &ConfigStore, profile: &ProfileName) -> Result<(Config, Settings), CliError> {
-    let config: Config = store.load()?;
-    let settings = config.profiles.settings::<Settings>(profile)?;
-    Ok((config, settings))
+/// `profile`'s settings in uhc's config.
+pub fn load(store: &ConfigStore, profile: &ProfileName) -> Result<Settings, CliError> {
+    store.load::<Config>()?.profiles.settings(profile)
 }
 
-/// Write `settings` as `profile`'s, in `config`.
-pub fn save(
+/// Change `profile`'s settings in one locked read-modify-write
+/// (`ConfigStore::update`), so a change another run of uhc makes meanwhile
+/// is kept. Nothing is written when `change` fails or changes nothing, or
+/// when the profile is no longer configured.
+pub fn update<R>(
     store: &ConfigStore,
-    mut config: Config,
     profile: &ProfileName,
-    settings: &Settings,
-) -> Result<(), CliError> {
-    config.profiles.set_settings(profile, settings)?;
-    store.save(&config)
+    change: impl FnOnce(&mut Settings) -> Result<R, CliError>,
+) -> Result<R, CliError> {
+    store.update(|config: &mut Config| {
+        let mut settings: Settings = config.profiles.settings(profile)?;
+        let done = change(&mut settings)?;
+        config.profiles.set_settings(profile, &settings)?;
+        Ok(done)
+    })
 }
 
 #[cfg(test)]
@@ -226,11 +230,12 @@ mod tests {
             r#"{"format": 3, "import_dir": "/x", "profiles": {"adult1": {"theme": "dark"}, "adult2": {"k": 1}}}"#,
         )
         .unwrap();
-        let store = ConfigStore::new("uhc").with_override(Some(&path));
+        let store = ConfigStore::new("uhc").with_override(Some(&path)).with_lock_dir(&dir);
         let adult1 = ProfileName::parse("adult1").unwrap();
-        let (config, mut settings) = load(&store, &adult1).unwrap();
-        assert!(settings.record(["ma"]));
-        save(&store, config, &adult1, &settings).unwrap();
+        assert!(update(&store, &adult1, |s| Ok(s.record(["ma"]))).unwrap());
+        let gone = ProfileName::parse("adult3").unwrap();
+        assert!(update(&store, &gone, |s| Ok(s.record(["mz"]))).is_err());
+        assert_eq!(load(&store, &adult1).unwrap().grants.len(), 1);
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["format"], 3);
         assert_eq!(v["import_dir"], "/x");

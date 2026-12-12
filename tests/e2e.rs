@@ -58,12 +58,10 @@ const GOOD: &[&str] = &[
 fn uhc(dir: &Path) -> Command {
     let mut cmd = Command::cargo_bin("uhc").unwrap();
     cmd.env("XDG_CONFIG_HOME", tmp("cfg"))
+        .env("HOME", tmp("home"))
         .env("UHC_KEYCHAIN_SERVICE", "piekstra.uhc.hermetic-tests")
         .env_remove("NO_COLOR")
         .env_remove("UHC_PDFTOTEXT")
-        .env_remove("UHC_PROFILE")
-        .env_remove("UHC_IMPORT_DIR")
-        .env_remove("UHC_FILES")
         .arg("--files")
         .arg(dir);
     cmd
@@ -869,7 +867,7 @@ fn a_closed_pipe_ends_the_export_quietly() {
     let alex = member_id(&dir, "Alex");
     let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("uhc"))
         .env("XDG_CONFIG_HOME", tmp("cfg"))
-        .env_remove("UHC_PROFILE")
+        .env("HOME", tmp("home"))
         .arg("--dir")
         .arg(&dir)
         .args(["records", "export", "--patient", &alex, "--ndjson"])

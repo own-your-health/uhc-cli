@@ -5,9 +5,8 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
 
 ## What uhc touches
 
-- Reads the PDFs in the folder given with `--files` (or `import check`'s
-  configured folder; one level of subfolders,
-  symlinks not followed, 32 MiB per file) and runs the local `pdftotext` on
+- Reads the PDFs in the folder given with `--files` (one level of
+  subfolders, symlinks not followed, 32 MiB per file) and runs the local `pdftotext` on
   each (60-second limit, 20 MB of text). No shell is involved.
 - Writes only where asked: `documents download` (owner-only 0600 files,
   never replacing one without `--overwrite`) and `records export -o`
@@ -27,6 +26,10 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   the command has succeeded, unless a newer sign-in replaced the stored
   session meanwhile. A failed write-back is a warning on stderr, not an
   error.
+- Reads a member's records only from the source named on the command line:
+  `--profile <NAME>` or `--files <DIR>`. No variable, setting or default
+  stands in for either, and without one a command stops before it reads the
+  keychain or makes a request.
 - Stores one credential per profile, its member-site session: the
   `Cookie` header, the browser's user agent and the capture time, as the
   vault entry `<profile>/session`. The vault (`pk_cli_auth::vault`) is
@@ -43,7 +46,10 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
 - `auth logout --profile <NAME>` and `profiles remove <NAME>` remove that
   profile's session, then its Chrome profile. `auth reset` removes every
   session and the vault key.
-- The config file holds the import folder's path and the profile names.
+- `profiles rename` moves both to the new name.
+- The config file (`~/.config/uhc/config.json`, owner-only) holds the profile
+  names and, for each, its members' ids and the labels you gave them.
+  `config.json.lock` beside it is empty.
 
 ## What uhc never does
 

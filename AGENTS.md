@@ -18,9 +18,9 @@ owns the records stream, the export file and the profile's DTOs. Every
 |---|---|
 | `src/cli.rs` | the clap tree |
 | `src/app.rs` | the commands, argument checks, output |
-| `src/auth.rs` | `auth login`, `status`, `logout` of one `--profile`, `auth reset`: the browser-profile seams |
-| `src/session.rs` | `SessionStore`: get, put and delete a profile's session in the vault; the only code that knows where it lives |
-| `src/source.rs` | which source a command reads (`--files` or `--profile`), and as which configured profile (`resolve_profile`) |
+| `src/auth.rs` | `auth login`, `status`, `logout` of one `--profile`, `auth reset`, and what `profiles rename` and `remove` move and remove: the browser-profile seams |
+| `src/session.rs` | `SessionStore`: get, put, rename and delete a profile's session in the vault; the only code that knows where it lives |
+| `src/source.rs` | which source a command reads (`--files` or `--profile`), and as which configured profile |
 | `src/site.rs` | the member site's sign-in: the browser capture, the session check (`SESSION_CHECK_URL`, `judge`) |
 | `src/client.rs` | the member-site reads: the queries (`src/site/queries/`), pacing, the cookie jar, `judge` (answers to data or exit codes), and `api_request` / `read_only_graphql`, which check an `api` request is a read before it is sent |
 | `src/portal.rs` | the site's answers into the model, with the files source's ids; `Site`, which writes the session back |
@@ -84,15 +84,17 @@ These come from the household's plan and are not negotiable.
 
 ## Sources
 
-A command that reads records reads the source it is given, never a
-default (`source::source`): `--files <DIR>` (`UHC_FILES`, medical-common
-DESIGN.md §1.1; older names `--dir` and `UHC_IMPORT_DIR`, read by
-`source::old_dir_variable`) or `--profile <NAME>` (`UHC_PROFILE`); neither is exit 2,
-and `config set import_dir` is `import check`'s folder only. A profile is
+A command reads the source named on its command line and nothing else
+(`src/source.rs`, medical-common DESIGN.md §1.1): `--files <DIR>` (alias
+`--dir`) or `--profile <NAME>`. No variable, setting or default stands in
+for either, and no change may add one. The check comes before any vault,
+keychain or network work. A new command goes into `COMMANDS` in
+`tests/profile_required.rs`, which fails until it does. A profile is
 cli-common's (`pk_cli_config::profile`, DESIGN.md §2.5): configured in
-uhc's config (`profiles add`), resolved by `profile::resolve` (missing,
-malformed or unknown is exit 2 listing the configured names; a lone
-profile is never picked). A session is the vault entry `<profile>/session`
+uhc's config (`profiles add`), checked by `pk_med_records::require_profile`
+(missing, malformed or unknown is exit 2 listing the configured names). The
+config is written only by `ConfigStore::update` (locked), after any site,
+vault or browser work, never by `load` then `save`. A session is the vault entry `<profile>/session`
 (`pk_cli_auth::vault::Vault::for_binary("uhc")`: one keychain item,
 `vault-key` in `piekstra.uhc`, and an encrypted file per entry under
 `~/.config/uhc/vault/`), and a `--browser` sign-in runs in the profile's own
@@ -100,7 +102,9 @@ kept Chrome profile (`Launch::profile_name`). A profile's settings in the
 config hold its grants (`src/grants.rs`, medical-common DESIGN §1.1): a
 site read that lists a member the profile has no grant for records one, so
 reads write uhc's config too (never UHC), and `patients label` sets a
-grant's label. `profiles remove` removes the session and that browser
+grant's label. `profiles rename` (cli-common's, over `app::Host`) moves the
+browser profile, the session, then the config entry, and finishes when run
+again after a failure. `profiles remove` removes the session and that browser
 profile before the profile, and the grants go with the profile's settings;
 `auth reset` is `Vault::clear`. The vault's remedies are replaced with
 uhc's commands.
@@ -139,7 +143,8 @@ for `docs/api.md`.
 session, contacts nothing beyond loopback, and reads no real statement.
 Every test that runs a credential-reading command sets
 `UHC_KEYCHAIN_SERVICE=piekstra.uhc.hermetic-tests`, a service that holds
-nothing, with a temp `XDG_CONFIG_HOME`: under that variable the vault is
+nothing, with a temp `XDG_CONFIG_HOME` and a temp `HOME` (the config's lock
+is under it; an in-process test uses `ConfigStore::with_lock_dir`): under that variable the vault is
 `$XDG_CONFIG_HOME/uhc/vault`, never the owner's, and uhc leaves the kept
 browser profiles alone. No binary test stores a session, so none writes or
 reads a key (the vault reads its key only when an entry exists). Unit and
@@ -147,6 +152,8 @@ in-process tests use `Vault::new(MemoryKeys::new(), dir)`; the profile
 seams are filled with `named_profile_exists_in` and
 `forget_named_profile_in` under a temp dir.
 
+- `tests/profile_required.rs`: which commands need `--profile`, `--files` or
+  neither, held against the clap tree, and each run without its flag.
 - `tests/cli_surface.rs`: every `--help`, exit codes, JSON errors, argument
   checks before a source is read, source and profile selection, `NO_COLOR`,
   a per-test `XDG_CONFIG_HOME`.

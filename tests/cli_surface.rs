@@ -1,15 +1,15 @@
 //! Black-box tests of the binary's surface. None reads a statement or the
 //! member site: each renders help or info, or is refused by argument checks
 //! that run before a source is read. The config directory is a temp dir,
-//! never the developer's, and `UHC_FILES`, `UHC_IMPORT_DIR` and `UHC_PROFILE` are
-//! cleared.
+//! never the developer's. Which commands need `--profile` or `--files` is
+//! `tests/profile_required.rs`.
 //!
 //! None reaches the real keychain or browser profile: `UHC_KEYCHAIN_SERVICE`
 //! names a service that holds nothing (a missing item needs no approval),
 //! and under it the binary never touches the kept profile. `XDG_DATA_HOME`,
-//! where Linux keeps that profile, is a temp dir besides. `HOME` stays: on
-//! macOS the keychain is found through it. No test stores a session, so no
-//! test writes the vault's key or reads one: the vault reads its key only
+//! where Linux keeps that profile, is a temp dir besides, and so is `HOME`,
+//! under which a config write takes its lock. No test stores a session, so
+//! no test writes the vault's key or reads one: the vault reads its key only
 //! when an entry exists (cli-common DESIGN.md §2.5).
 //!
 //! The temp config of [`uhc`] configures one profile, `adult1`.
@@ -37,6 +37,7 @@ const HERMETIC_SERVICE: &str = "piekstra.uhc.hermetic-tests";
 fn hermetic(cmd: &mut Command) -> &mut Command {
     cmd.env("UHC_KEYCHAIN_SERVICE", HERMETIC_SERVICE)
         .env("XDG_DATA_HOME", tmp())
+        .env("HOME", tmp())
         .env_remove("UHC_CHROME")
 }
 
@@ -60,9 +61,6 @@ fn uhc() -> Command {
     let mut cmd = Command::cargo_bin("uhc").unwrap();
     hermetic(&mut cmd)
         .env("XDG_CONFIG_HOME", config_with(&["adult1"]))
-        .env_remove("UHC_IMPORT_DIR")
-        .env_remove("UHC_FILES")
-        .env_remove("UHC_PROFILE")
         .env_remove("NO_COLOR");
     cmd
 }
@@ -83,6 +81,7 @@ fn every_command_renders_help() {
         vec!["profiles", "--help"],
         vec!["profiles", "list", "--help"],
         vec!["profiles", "add", "--help"],
+        vec!["profiles", "rename", "--help"],
         vec!["profiles", "remove", "--help"],
         vec!["config", "--help"],
         vec!["config", "path", "--help"],
@@ -171,8 +170,7 @@ fn auth_status_when_nothing_is_stored() {
     let stderr = String::from_utf8_lossy(&out.get_output().stderr);
     assert!(stderr.contains("UHC_KEYCHAIN_SERVICE is set"), "{stderr}");
     uhc()
-        .env("UHC_PROFILE", "adult1")
-        .args(["auth", "status"])
+        .args(["auth", "status", "--profile", "adult1"])
         .assert()
         .success()
         .stdout(predicate::str::contains("Method:        browser-session"))
@@ -194,7 +192,7 @@ fn a_profile_must_be_configured() {
     assert!(error_of(&out)["error"]["message"]
         .as_str()
         .unwrap()
-        .contains("configured: adult1"));
+        .contains("profiles: adult1"));
     let out = uhc()
         .env("XDG_CONFIG_HOME", tmp())
         .args(["claims", "list", "--profile", "adult1", "--json"])
@@ -236,6 +234,25 @@ fn profiles_add_list_remove() {
     for bad in ["Adult1", "a b", "-x"] {
         run(&["profiles", "add", bad]).assert().code(2);
     }
+    // A rename carries the profile's settings, refuses a taken or an unknown
+    // name, and leaves nothing under the old one.
+    let config = cfg.join("uhc").join("config.json");
+    std::fs::write(
+        &config,
+        r#"{"profiles":{"adult1":{},"adult2":{"grants":[{"organization":"uhc","patient":"ma","label":"Kit"}]}}}"#,
+    )
+    .unwrap();
+    run(&["profiles", "rename", "adult2", "adult1"]).assert().code(2);
+    run(&["profiles", "rename", "adult3", "adult4"]).assert().code(2);
+    let v = list(&mut run(&["profiles", "rename", "adult2", "adult3", "--json"]));
+    assert_eq!(
+        v,
+        serde_json::json!({ "schema": "profile-change/v1", "action": "renamed", "name": "adult3", "from": "adult2" })
+    );
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(v["profiles"]["adult3"]["grants"][0]["label"], "Kit");
+    assert!(v["profiles"].get("adult2").is_none(), "{v}");
+    run(&["profiles", "rename", "adult3", "adult2"]).assert().success();
     // Destructive: without a terminal it needs --force, decided first.
     run(&["profiles", "remove", "adult2"]).assert().code(6);
     run(&["profiles", "remove", "adult3", "--force"]).assert().code(4);
@@ -331,11 +348,6 @@ fn auth_commands_take_one_well_formed_profile() {
         let out = uhc().args(&args).arg("--json").assert().code(2);
         assert_eq!(error_of(&out)["error"]["code"], "usage", "{args:?}");
     }
-    uhc()
-        .env("UHC_PROFILE", "Not Valid")
-        .args(["auth", "status"])
-        .assert()
-        .code(2);
 }
 
 /// A `--stdin` import checks what it read before anything is stored or
@@ -405,34 +417,7 @@ const EITHER_SOURCE: [&[&str]; 7] = [
     &["records", "export", "--patient", "x", "-o", "never-created"],
 ];
 
-/// No flag never means the files, and a configured `import_dir` does not
-/// either: a command that reads either source names one or is exit 2.
-#[test]
-fn a_command_that_reads_either_source_needs_one_named() {
-    let cfg = tmp();
-    let dir = tmp();
-    let run = || {
-        let mut c = uhc();
-        c.env("XDG_CONFIG_HOME", &cfg);
-        c
-    };
-    run()
-        .args(["config", "set", "import_dir", dir.to_str().unwrap()])
-        .assert()
-        .success();
-    for args in EITHER_SOURCE {
-        let out = run().args(args).arg("--json").assert().code(2);
-        let message = error_of(&out)["error"]["message"].as_str().unwrap().to_string();
-        assert!(
-            message.contains("--profile <NAME>") && message.contains("--files <DIR>"),
-            "{args:?}: {message}"
-        );
-    }
-}
-
-/// Both sources named on the command line, or both through their
-/// variables with neither flag, is no guess; a flag wins over the other
-/// source's variable.
+/// Both sources named is no guess.
 #[test]
 fn one_source_at_a_time() {
     let dir = tmp();
@@ -443,15 +428,8 @@ fn one_source_at_a_time() {
             .args(args)
             .assert()
             .code(2);
-        uhc()
-            .env("UHC_PROFILE", "adult1")
-            .env("UHC_IMPORT_DIR", &dir)
-            .args(args)
-            .assert()
-            .code(2);
     }
     uhc()
-        .env("UHC_PROFILE", "adult1")
         .arg("--files")
         .arg(&dir)
         .args(["patients", "list", "--json"])
@@ -460,8 +438,7 @@ fn one_source_at_a_time() {
     uhc().args(["--profile", "Adult 1", "claims", "list"]).assert().code(2);
 }
 
-/// The commands that need no sign-in take no --profile; UHC_PROFILE in the
-/// environment does not stop them.
+/// The commands that need no sign-in take no --profile.
 #[test]
 fn commands_without_a_sign_in_take_no_profile() {
     for args in [
@@ -473,20 +450,6 @@ fn commands_without_a_sign_in_take_no_profile() {
     ] {
         uhc().args(&args).args(["--profile", "adult1"]).assert().code(2);
     }
-    uhc().env("UHC_PROFILE", "adult1").arg("info").assert().success();
-}
-
-#[test]
-fn import_check_without_a_folder_says_how_to_set_one() {
-    let out = uhc().args(["import", "check", "--json"]).assert().code(2);
-    let e = error_of(&out);
-    assert!(
-        e["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("config set import_dir"),
-        "{e}"
-    );
 }
 
 #[test]
@@ -509,77 +472,35 @@ fn a_folder_that_is_not_there_is_not_found() {
         .code(2);
 }
 
-/// UHC_FILES names the folder, and UHC_IMPORT_DIR, its older name, still
-/// does; the two naming different folders is exit 2.
+/// `import_dir`, which named the statements folder up to v0.3.6, is kept
+/// through a rewrite for an older release, can be removed, and is not set.
 #[test]
-fn the_import_folder_comes_from_the_environment_too() {
+fn config_sets_nothing_and_can_drop_import_dir() {
+    let cfg = config_with(&["adult1"]);
+    let config = cfg.join("uhc").join("config.json");
     let dir = tmp();
-    for var in ["UHC_FILES", "UHC_IMPORT_DIR"] {
-        let out = uhc()
-            .env(var, &dir)
-            .args(["patients", "list", "--json"])
-            .assert()
-            .success();
-        let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-        assert_eq!(v["schema"], "patient-list/v1", "{var}");
-    }
-    uhc()
-        .env("UHC_FILES", &dir)
-        .env("UHC_IMPORT_DIR", &dir)
-        .args(["patients", "list", "--json"])
-        .assert()
-        .success();
-    uhc()
-        .env("UHC_FILES", &dir)
-        .env("UHC_IMPORT_DIR", tmp())
-        .args(["patients", "list", "--json"])
-        .assert()
-        .code(2);
-    uhc()
-        .env("UHC_PROFILE", "adult1")
-        .env("UHC_FILES", &dir)
-        .args(["patients", "list", "--json"])
-        .assert()
-        .code(2);
-}
-
-#[test]
-fn config_set_show_unset() {
-    let cfg = tmp();
-    let dir = tmp();
-    let run = |args: &[&str]| {
-        let mut c = Command::cargo_bin("uhc").unwrap();
-        hermetic(&mut c)
-            .env("XDG_CONFIG_HOME", &cfg)
-            .env_remove("UHC_IMPORT_DIR")
-            .env_remove("UHC_FILES")
-            .env_remove("UHC_PROFILE")
-            .args(args);
-        c
-    };
+    std::fs::write(
+        &config,
+        serde_json::json!({ "import_dir": dir, "profiles": { "adult1": {} } }).to_string(),
+    )
+    .unwrap();
+    let run = |args: &[&str]| uhc().env("XDG_CONFIG_HOME", &cfg).args(args).assert();
+    let read = || -> Value { serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap() };
+    run(&["profiles", "add", "adult2"]).success();
+    assert_eq!(read()["import_dir"], dir.to_str().unwrap());
     run(&["config", "set", "import_dir", dir.to_str().unwrap()])
-        .assert()
-        .success();
-    let out = run(&["config", "show", "--json"]).assert().success();
-    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    assert_eq!(v["import_dir"], dir.to_str().unwrap());
-    run(&["import", "check", "--json"]).assert().success();
-    run(&["config", "unset", "import_dir"]).assert().success();
-    run(&["import", "check"]).assert().code(2);
+        .code(2)
+        .stderr(predicate::str::contains("--files <DIR>"));
+    run(&["config", "set", "password", "x"]).code(2);
+    run(&["config", "unset", "password"]).code(2);
+    run(&["config", "unset", "import_dir"]).success();
+    assert_eq!(
+        read(),
+        serde_json::json!({ "profiles": { "adult1": {}, "adult2": {} } })
+    );
     run(&["config", "path"])
-        .assert()
         .success()
         .stdout(predicate::str::contains("uhc"));
-}
-
-#[test]
-fn config_refuses_unknown_keys_and_missing_folders() {
-    uhc().args(["config", "set", "password", "x"]).assert().code(2);
-    uhc().args(["config", "unset", "password"]).assert().code(2);
-    uhc()
-        .args(["config", "set", "import_dir", "/nonexistent/uhc-statements"])
-        .assert()
-        .code(2);
 }
 
 #[test]

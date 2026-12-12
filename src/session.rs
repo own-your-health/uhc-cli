@@ -152,6 +152,38 @@ impl SessionStore {
         self.vault.delete(&entry(profile))
     }
 
+    /// Refuse a rename that would meet a session `to` has of its own (exit
+    /// 2). The same session under both names is a rename that stopped
+    /// partway, and passes.
+    pub fn check_rename(&self, from: &ProfileName, to: &ProfileName) -> Result<(), CliError> {
+        let (from, theirs) = (entry(from), entry(to));
+        if !self.vault.contains(&from)? || !self.vault.contains(&theirs)? {
+            return Ok(());
+        }
+        let read = |name: &str| Ok::<_, CliError>(self.vault.get(name)?.map(|s| s.expose().to_string()));
+        if read(&from)? == read(&theirs)? {
+            return Ok(());
+        }
+        Err(CliError::Usage(format!(
+            "a session is already stored under the name `{to}`; nothing was renamed"
+        ))
+        .with_remedy(format!(
+            "rename to another name, or remove that session: `{BIN} profiles add {to}`, then `{BIN} profiles \
+             remove {to}`"
+        )))
+    }
+
+    /// Move `from`'s session to `to` (`Vault::rename_profile`). How many of
+    /// the vault's files do not decrypt, so were not moved.
+    pub fn rename(&self, from: &ProfileName, to: &ProfileName) -> Result<usize, CliError> {
+        Ok(self.vault.rename_profile(from.as_str(), to.as_str())?.unreadable)
+    }
+
+    /// The vault's folder, for a message.
+    pub fn dir(&self) -> &std::path::Path {
+        self.vault.dir()
+    }
+
     /// Remove every profile's session and the vault's key (`auth reset`).
     /// How many entries were removed.
     pub fn clear(&self) -> Result<usize, CliError> {

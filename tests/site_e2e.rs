@@ -13,9 +13,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use clap::{CommandFactory, FromArgMatches};
+use clap::Parser;
 use pk_cli_auth::vault::{MemoryKeys, Vault};
 use pk_cli_config::profile::ProfileName;
+use pk_cli_config::ConfigStore;
 use pk_cli_secrets::Secret;
 use serde_json::{json, Value};
 use uhc::cli::Cli;
@@ -272,6 +273,9 @@ impl Household {
         let server = Server::start();
         let env = Env {
             sessions,
+            // The config's lock beside it: by default it is under the
+            // developer's own ~/.config/uhc.
+            config: ConfigStore::new("uhc").with_override(Some(&config)).with_lock_dir(&dir),
             base: server.base.clone(),
             pace: Duration::ZERO,
             today: Some(today.into()),
@@ -279,14 +283,12 @@ impl Household {
         Household { server, env, config }
     }
 
-    /// `uhc --config <tmp> --profile adult1 <args>`: the exit code and what
-    /// went to stdout.
+    /// `uhc --profile adult1 <args>` over the temp config: the exit code and
+    /// what went to stdout.
     fn run(&self, args: &[&str]) -> Result<(i32, Vec<u8>), pk_cli_core::CliError> {
-        let mut argv = vec!["uhc", "--config", self.config.to_str().unwrap(), "--profile", "adult1"];
+        let mut argv = vec!["uhc", "--profile", "adult1"];
         argv.extend_from_slice(args);
-        let matches = Cli::command().try_get_matches_from(&argv).unwrap();
-        let mut cli = Cli::from_arg_matches(&matches).unwrap();
-        cli.given = uhc::source::Given::of(&matches);
+        let cli = Cli::try_parse_from(&argv).unwrap();
         let mut out = Vec::new();
         let code = site_cmd::run_args(&cli, &self.env, &mut out)?;
         Ok((code, out))

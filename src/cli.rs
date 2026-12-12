@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use pk_cli_auth::LoginArgs;
 use pk_cli_browser::BrowserArgs;
+use pk_cli_config::profile::ProfileArg;
 use pk_cli_core::{CommonArgs, RangeArgs};
 use pk_cli_selfupdate::SelfUpdateArgs;
 
@@ -24,28 +25,13 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
-    /// Read the member site as this profile: one configured with `uhc
-    /// profiles add <NAME>` and signed in with `uhc auth login --browser
-    /// --profile <NAME>`. There is no default profile.
-    #[arg(long, global = true, env = "UHC_PROFILE", value_name = "NAME")]
-    pub profile: Option<String>,
+    #[command(flatten)]
+    pub profile: ProfileArg,
 
     /// Read the EOB statement PDFs downloaded into this folder (the files
-    /// source) instead of the member site. UHC_IMPORT_DIR and --dir are its
-    /// older names. `import check` falls back to `config set import_dir`.
-    #[arg(
-        long = "files",
-        visible_alias = "dir",
-        global = true,
-        env = "UHC_FILES",
-        value_name = "DIR"
-    )]
+    /// source) instead of the member site (--profile).
+    #[arg(long = "files", visible_alias = "dir", global = true, value_name = "DIR")]
     pub dir: Option<PathBuf>,
-
-    /// Which of --profile and --dir were given as flags, not variables
-    /// (`source::Given::of`).
-    #[arg(skip)]
-    pub given: crate::source::Given,
 
     #[command(subcommand)]
     pub command: Command,
@@ -57,7 +43,7 @@ pub enum Command {
     /// source needs none.
     #[command(subcommand)]
     Auth(AuthCmd),
-    /// Non-secret settings (`import_dir`).
+    /// The config file: the profiles, and the labels given to their members.
     #[command(subcommand)]
     Config(ConfigCmd),
     /// The member-site logins: one profile per account (profile-list/v1).
@@ -79,7 +65,7 @@ pub enum Command {
     /// (documents/v1).
     #[command(subcommand)]
     Documents(DocumentsCmd),
-    /// Check the import folder: how many statements, claims and balances were
+    /// Check the folder --files names: how many statements, claims and balances were
     /// read and what could not be. Counts only, never a value.
     #[command(subcommand)]
     Import(ImportCmd),
@@ -156,6 +142,14 @@ pub enum ProfilesCmd {
     /// Add a profile: 1 to 32 lowercase letters, digits, `-` or `_`,
     /// starting with a letter or a digit (profile-add/v1).
     Add { name: String },
+    /// Rename a profile, with its stored session, its members' labels and the
+    /// browser profile its --browser sign-in keeps (profile-change/v1).
+    Rename {
+        /// The profile's name now.
+        from: String,
+        /// Its new name.
+        to: String,
+    },
     /// Remove a profile with its stored session and the browser profile its
     /// --browser sign-in keeps (profile-remove/v1). Asks first; without a
     /// terminal it needs --force (exit 6).
@@ -188,9 +182,10 @@ pub enum ConfigCmd {
     Path,
     /// Show the effective configuration.
     Show,
-    /// Set a key: `import_dir <DIR>`.
+    /// Set a key. uhc has none to set: `import_dir` is no longer read, and
+    /// --files <DIR> names the folder on each command.
     Set { key: String, value: String },
-    /// Remove a key.
+    /// Remove a key: `import_dir`, which earlier releases kept.
     Unset { key: String },
 }
 
@@ -220,8 +215,8 @@ pub struct PatientsLabelArgs {
 
 #[derive(Args, Debug, Clone)]
 pub struct PatientArg {
-    /// A member: its id from `uhc patients list` (with --profile, the label
-    /// `uhc patients label` gave it too). May be omitted when there is one
+    /// A member: its id from `patients list` (with --profile, the label
+    /// `patients label` gave it too). May be omitted when there is one
     /// member.
     #[arg(long, value_name = "ID")]
     pub patient: Option<String>,
@@ -268,7 +263,7 @@ pub enum ClaimsCmd {
 
 #[derive(Args, Debug)]
 pub struct ClaimsListArgs {
-    /// Only this member's claims: its id from `uhc patients list` (with
+    /// Only this member's claims: its id from `patients list` (with
     /// --profile, its label too).
     #[arg(long, value_name = "ID")]
     pub patient: Option<String>,
@@ -278,7 +273,7 @@ pub struct ClaimsListArgs {
 
 #[derive(Args, Debug)]
 pub struct AccumulatorsArgs {
-    /// Only this member: its id from `uhc patients list` (with --profile, its
+    /// Only this member: its id from `patients list` (with --profile, its
     /// label too); the family's rows stay.
     #[arg(long, value_name = "ID")]
     pub patient: Option<String>,
@@ -303,8 +298,8 @@ pub enum DocumentsCmd {
 
 #[derive(Args, Debug)]
 pub struct DownloadArgs {
-    /// A document id from `uhc documents list`, all of it or a prefix, or a
-    /// prefix of the statement id `uhc claims list` shows (6 characters or
+    /// A document id from `documents list`, all of it or a prefix, or a
+    /// prefix of the statement id `claims list` shows (6 characters or
     /// more).
     #[arg(required_unless_present = "all", conflicts_with = "all")]
     pub id: Option<String>,
