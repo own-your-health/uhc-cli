@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.4.0
 
 - **Breaking: every command that reads records or uses a sign-in names its
   source on the command line.** `--profile <NAME>` or `--files <DIR>`;
