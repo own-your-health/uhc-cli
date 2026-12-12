@@ -448,7 +448,7 @@ fn run_logout(
 // ----------------------------------------------------------------- reset
 
 /// `auth reset`: every profile's session and the vault's key, removed under
-/// the vault's key lock (`Vault::clear`). For a key that is lost or damaged,
+/// the refresh lock and the vault's key lock (`SessionStore::clear`). For a key that is lost or damaged,
 /// when no session reads; the profiles and the kept browser profiles stay.
 /// Destructive, so it asks on a terminal and needs `--force` otherwise
 /// (exit 6), decided before the vault is opened.

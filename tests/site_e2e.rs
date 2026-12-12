@@ -861,6 +861,17 @@ fn a_removed_profile_gets_no_write_back() {
     assert_eq!(h.stored().cookie_header.expose(), COOKIES);
 }
 
+/// Nor does a read that ends after `auth reset`.
+#[test]
+fn a_reset_session_is_not_written_back() {
+    let h = Household::new();
+    let site = uhc::portal::Site::open(&h.env.sessions, &h.env.config, &adult1(), &h.env.base, Duration::ZERO).unwrap();
+    site.household().unwrap();
+    assert_eq!(h.env.sessions.clear().unwrap(), 1);
+    assert!(!site.finish().unwrap());
+    assert!(h.env.sessions.get(&adult1()).unwrap().is_none());
+}
+
 // ------------------------------------------------- the fixtures' household
 
 /// A site document's `documents list` id: the export's `DocumentReference`.

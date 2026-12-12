@@ -18,7 +18,8 @@
     as well as `--files`, and its wording changed. Its code (`usage`) did
     not.
   - `--files` on a command that reads no records (`config`, `profiles`,
-    `info`, `completions`) is exit 2. It was ignored.
+    `auth reset`, `info`, `self-update`, `completions`) is exit 2. It was
+    ignored.
 - **Breaking: `profiles add` and `profiles remove` print
   `profile-change/v1`** (`action`, `name`), not `profile-add/v1` and
   `profile-remove/v1`. Adding a profile that is configured is exit 2 (it was 0
@@ -32,7 +33,8 @@
   storage name of its own (`storage_name` in the config). So a profile removed
   and added again, or a config made anew, starts signed out.
 - `auth login` stores nothing when its profile was removed while you signed
-  in, and a site read writes no cookie back for one.
+  in, and a site read writes no cookie back for one. A read that ends during
+  `auth reset` cannot put its session back.
 - `config show` says on stderr that a stored `import_dir` is not read.
 - Two uhc commands that change the config at once both land (one could undo
   the other). A command that waits 10 seconds for the other is exit 5 and

@@ -256,6 +256,38 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A site read records its members for the profile it started as: under
+    /// the new name after a rename, and not at all for a profile added
+    /// again under the same name.
+    #[test]
+    fn members_go_to_the_profile_the_read_started_as() {
+        let dir = std::env::temp_dir().join(format!("uhc-grants-holder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"profiles": {"adult1": {}}}"#).unwrap();
+        let store = ConfigStore::new("uhc").with_override(Some(&path)).with_lock_dir(&dir);
+        let name = |n: &str| pk_cli_config::profile::ProfileName::parse(n).unwrap();
+        let stored = |n: &str| store.load::<Config>().unwrap().profiles.stored(&name(n)).unwrap();
+
+        let reading = stored("adult1");
+        store
+            .update(|c: &mut Config| c.profiles.rename(&name("adult1"), &name("home")))
+            .unwrap();
+        assert!(update(&store, &reading, |s| Ok(s.record(["ma"]))).unwrap());
+        assert_eq!(load(&store, &stored("home")).unwrap().grants[0].patient, "ma");
+
+        let reading = stored("home");
+        store
+            .update(|c: &mut Config| {
+                assert!(c.profiles.remove(&name("home")) && c.profiles.add(name("home")));
+                Ok(())
+            })
+            .unwrap();
+        assert!(update(&store, &reading, |s| Ok(s.record(["mb"]))).is_err());
+        assert!(load(&store, &stored("home")).unwrap().grants.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn settings_read_and_write_as_grants() {
         let mut s = three();

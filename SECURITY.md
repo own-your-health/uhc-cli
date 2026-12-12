@@ -43,9 +43,14 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   otherwise). It holds the site's cookies, which Chrome encrypts, and its
   site storage and the window's history, which only the mode protects.
   `--fresh-profile` signs in without it.
-- `auth logout --profile <NAME>` and `profiles remove <NAME>` remove that
-  profile's session, then its Chrome profile. `auth reset` removes every
-  session and the vault key.
+- `auth logout --profile <NAME>` removes the profile's session, then its
+  Chrome profile. With Chrome open on that profile the session is gone and
+  the Chrome profile stays, and the command says so.
+- `profiles remove <NAME>` removes the Chrome profile first, then the
+  session, then the profile from the config. With Chrome open on it, it
+  refuses and removes nothing.
+- `auth reset` removes every session and the vault key, and no Chrome
+  profile.
 - A profile's storage name is the name it was added with, followed by 16
   random hex digits if a release after v0.3.6 added it. `profiles rename`
   does not change it, so both stay where they are. `profiles leftovers` lists

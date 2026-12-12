@@ -267,7 +267,7 @@ pbpaste | uhc auth login --stdin --user-agent "<the browser's>" --profile adult1
 uhc auth status --profile adult1              # stored or not, and when; sends no request
 uhc auth logout --profile adult1              # removes the session, then the browser profile
 uhc profiles rename adult1 home               # it stays signed in, with its labels
-uhc profiles remove home                      # the session, the browser profile, then the profile
+uhc profiles remove home                      # the browser profile, the session, then the profile
 uhc profiles leftovers                        # what is kept for no profile in this config
 uhc auth reset                                # every profile's session and the vault's key
 ```
@@ -281,8 +281,8 @@ site's edge refuses a request without a browser's user agent, so a
 
 | What | Where | Removed by |
 | --- | --- | --- |
-| The session: the `Cookie` header, the browser's user agent and when it was captured, as one JSON entry `<storage name>/session` | uhc's vault: one encrypted, owner-only (`0600`) file per entry under `~/.config/uhc/vault/`, sealed with one key, the keychain item `vault-key` in service `piekstra.uhc` | `uhc auth logout --profile <NAME>`, first; `uhc auth reset` removes every entry and the key |
-| The Chrome profile `--browser` signs in through, one per profile, kept so the site remembers this device: the site's cookies (encrypted by Chrome), its site storage and the window's history | `~/Library/Application Support/piekstra.uhc/browser-profile-<storage name>`, owner-only (`0700`); under `$XDG_DATA_HOME` on Linux | `uhc auth logout --profile <NAME>`, after the session |
+| The session: the `Cookie` header, the browser's user agent and when it was captured, as one JSON entry `<storage name>/session` | uhc's vault: one encrypted, owner-only (`0600`) file per entry under `~/.config/uhc/vault/`, sealed with one key, the keychain item `vault-key` in service `piekstra.uhc` | `uhc auth logout --profile <NAME>`, first; `uhc profiles remove <NAME>`; `uhc auth reset` removes every entry and the key |
+| The Chrome profile `--browser` signs in through, one per profile, kept so the site remembers this device: the site's cookies (encrypted by Chrome), its site storage and the window's history | `~/Library/Application Support/piekstra.uhc/browser-profile-<storage name>`, owner-only (`0700`); under `$XDG_DATA_HOME` on Linux | `uhc auth logout --profile <NAME>`, after the session; `uhc profiles remove <NAME>`, first |
 
 `--fresh-profile` signs in without the kept profile and leaves it as it is.
 The session never goes on a command line or into a log, and on disk only

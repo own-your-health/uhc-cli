@@ -189,9 +189,10 @@ impl SessionStore {
     }
 
     /// Remove every profile's session and the vault's key (`auth reset`).
-    /// How many entries were removed.
+    /// How many entries were removed. Through the lock, as every removal is,
+    /// so a read that is finishing cannot put its session back.
     pub fn clear(&self) -> Result<usize, CliError> {
-        self.vault.clear()
+        self.lock.forget(|| self.vault.clear())
     }
 }
 
@@ -400,6 +401,37 @@ mod tests {
         let fresh = SessionStore::with_vault(Vault::new(keys, &dir));
         let e = fresh.get(&adult1()).err().unwrap();
         assert!(e.remedy().unwrap().contains("auth reset"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A read writes its session back while `auth reset` runs: the reset
+    /// waits for it and removes that one too.
+    #[test]
+    fn a_reset_during_a_write_back_leaves_no_session() {
+        let dir = temp_dir("reset");
+        let keys = Arc::new(MemoryKeys::new());
+        let open = || SessionStore::with_vault(Vault::new(keys.clone(), &dir));
+        let session = Session::new(Secret::new("dummy_a=1"), None);
+        let reading = open();
+        reading.put(&adult1(), &session).unwrap();
+        std::thread::scope(|s| {
+            let reset = reading
+                .lock
+                .hold(|| {
+                    let reset = s.spawn(|| open().clear());
+                    // The reset's first removal, which does not wait.
+                    let started = std::time::Instant::now();
+                    while reading.vault.contains(&entry(&adult1()))? {
+                        assert!(started.elapsed().as_secs() < 10, "the reset removed nothing");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    reading.put(&adult1(), &session)?;
+                    Ok(reset)
+                })
+                .unwrap();
+            assert_eq!(reset.join().unwrap().unwrap(), 1);
+        });
+        assert!(open().get(&adult1()).unwrap().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
