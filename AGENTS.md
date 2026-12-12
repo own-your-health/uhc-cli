@@ -111,7 +111,8 @@ grants go with the profile's settings. It and `auth logout` delete the session
 by name (`SessionStore::delete`), so neither needs the vault's key. Every
 write of a session holds the refresh lock and checks that the profile is still
 there: a sign-in in `auth::login_in`, a read's write-back in
-`portal::Site::finish`. `auth reset` is `Vault::clear`. The vault's remedies are replaced with
+`portal::Site::finish`. `auth reset` is `SessionStore::clear`: `Vault::clear` under
+the refresh lock, as every removal of a session is. The vault's remedies are replaced with
 uhc's commands.
 
 The member-site sign-in is in place (`auth login --browser` through
