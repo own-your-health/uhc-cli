@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 use pk_cli_auth::profile::{remove_vault_leftover, vault_leftovers};
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_auth::vault::{self, Vault};
+use pk_cli_auth::vault::{self, Vault, KEY_UNUSABLE};
 use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
 use pk_cli_config::profile::{ProfileName, StoredProfile};
 use pk_cli_core::{CliError, Reason};
@@ -99,6 +99,16 @@ impl Session {
     }
 }
 
+/// What the vault has for a profile.
+pub enum Held {
+    Nothing,
+    Session(Box<Session>),
+    /// An entry that can never be read: the vault's key is lost or no key
+    /// ([`KEY_UNUSABLE`]), or the entry itself is damaged. It can only be
+    /// removed.
+    Lost(CliError),
+}
+
 /// The sessions, one per profile.
 pub struct SessionStore {
     vault: Vault,
@@ -128,23 +138,36 @@ impl SessionStore {
         SessionStore { vault, lock }
     }
 
-    /// The profile's session, `None` when none is stored. An entry this uhc
-    /// cannot read is an error naming the profile and the command that
-    /// removes it ([`Reason::CredentialUnreadable`]), never what it holds.
-    pub fn get(&self, profile: &StoredProfile) -> Result<Option<Session>, CliError> {
-        let Some(raw) = self
-            .vault
-            .get(&entry(profile))
-            .map_err(|e| remedied(e, profile.name()))?
-        else {
-            return Ok(None);
+    /// What is stored for the profile. An entry that can never be read is
+    /// [`Held::Lost`], which names the profile and the command that removes it,
+    /// never what it holds. A keychain that refused, did not answer or is out
+    /// of reach is an error: the entry is fine, and the same command works
+    /// later.
+    pub fn held(&self, profile: &StoredProfile) -> Result<Held, CliError> {
+        let raw = match self.vault.get(&entry(profile)) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => return Ok(Held::Nothing),
+            // Told apart by these two, never by `CredentialUnreadable`: a
+            // dialog that nobody answered has that reason too.
+            Err(e) if e.remedy() == Some(vault::REMEDY_DELETE_ENTRY) || e.reason() == Some(KEY_UNUSABLE) => {
+                return Ok(Held::Lost(remedied(e, profile.name())))
+            }
+            Err(e) => return Err(e),
         };
-        // Parsed here, not by `get_json`, so an entry that decrypts but is
-        // not a session is uhc's own typed case.
-        let read: EntryIn = serde_json::from_str(raw.expose()).map_err(|_| unreadable(profile.name()))?;
-        Session::from_entry(read)
-            .map(Some)
-            .ok_or_else(|| unreadable(profile.name()))
+        let read = serde_json::from_str::<EntryIn>(raw.expose()).ok();
+        Ok(match read.and_then(Session::from_entry) {
+            Some(session) => Held::Session(Box::new(session)),
+            None => Held::Lost(unreadable(profile.name())),
+        })
+    }
+
+    /// [`held`](Self::held), with a lost entry as an error.
+    pub fn get(&self, profile: &StoredProfile) -> Result<Option<Session>, CliError> {
+        match self.held(profile)? {
+            Held::Nothing => Ok(None),
+            Held::Session(session) => Ok(Some(*session)),
+            Held::Lost(e) => Err(e),
+        }
     }
 
     /// The profile's session, for a command that reads the site: none
@@ -174,13 +197,21 @@ impl SessionStore {
 
     /// The vault's part of `profiles leftovers`.
     pub fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
-        vault_leftovers(&self.vault, args, &[], found)
+        vault_leftovers(&self.vault, args, &[], found).map_err(lost_key)
+    }
+
+    /// Read the vault's key, if the vault has any entry, whoever's: a session
+    /// cannot be stored, or a leftover deleted, without it. So a keychain that
+    /// refuses or does not answer, or a lost key, stops a command before it
+    /// starts. With nothing stored it reads nothing.
+    pub fn check_key(&self) -> Result<(), CliError> {
+        self.vault.names().map(drop).map_err(lost_key)
     }
 
     /// Delete the entries counted in `left`, which no profile has.
     pub fn remove_leftover(&self, left: &Leftover) -> Result<(), CliError> {
-        self.lock.forget(|| remove_vault_leftover(&self.vault, left))?;
-        Ok(())
+        let removed = self.lock.forget(|| remove_vault_leftover(&self.vault, left));
+        removed.map(drop).map_err(lost_key)
     }
 
     /// The vault's folder, for a message.
@@ -211,6 +242,13 @@ fn remedied(e: CliError, profile: &ProfileName) -> CliError {
         Some(vault::REMEDY_DELETE_ENTRY) => e
             .with_remedy(format!("{BIN} auth logout --profile {profile}, then sign in again"))
             .because(Reason::CredentialUnreadable),
+        _ => lost_key(e),
+    }
+}
+
+/// The error of a lost key, naming uhc's own way out.
+fn lost_key(e: CliError) -> CliError {
+    match e.remedy() {
         Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
             "{BIN} auth reset removes every session and the key, for every --config; then sign in again"
         )),
@@ -270,7 +308,7 @@ mod tests {
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("uhc-session-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        dir
+        dir.join("vault")
     }
 
     fn stored(name: &str) -> StoredProfile {
@@ -332,7 +370,7 @@ mod tests {
         assert!(!store.delete(&adult1()).unwrap());
         assert!(store.load(&adult1()).err().unwrap().is_auth());
         assert_eq!(store.clear().unwrap(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     /// A rename moves no session, and a profile added again under a name
@@ -357,7 +395,7 @@ mod tests {
         assert!(store.delete(&again).unwrap());
         assert!(store.get(&again).unwrap().is_none());
         assert!(store.get(&renamed).unwrap().is_some());
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     /// An entry of another shape names the profile and the command that
@@ -386,7 +424,7 @@ mod tests {
                 "{e}"
             );
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     /// Entries with no key to read them: the remedy is `auth reset`.
@@ -402,7 +440,7 @@ mod tests {
         let fresh = SessionStore::with_vault(Vault::new(keys, &dir));
         let e = fresh.get(&adult1()).err().unwrap();
         assert!(e.remedy().unwrap().contains("auth reset"), "{e}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     /// A read writes its session back while `auth reset` runs: the reset
@@ -433,7 +471,7 @@ mod tests {
             assert_eq!(reset.join().unwrap().unwrap(), 1);
         });
         assert!(open().get(&adult1()).unwrap().is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     /// `profiles leftovers` lists and deletes sessions no profile has, and
