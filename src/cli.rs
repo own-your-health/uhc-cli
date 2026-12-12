@@ -6,9 +6,10 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use pk_cli_auth::LoginArgs;
 use pk_cli_browser::BrowserArgs;
-use pk_cli_config::profile::ProfileArg;
+use pk_cli_config::profile::command::ProfilesWithoutAdopt;
 use pk_cli_core::{CommonArgs, RangeArgs};
 use pk_cli_selfupdate::SelfUpdateArgs;
+use pk_med_records::{SourceFlags, SourceHelp};
 
 pub const BIN: &str = "uhc";
 
@@ -26,15 +27,18 @@ pub struct Cli {
     pub config: Option<PathBuf>,
 
     #[command(flatten)]
-    pub profile: ProfileArg,
-
-    /// Read the EOB statement PDFs downloaded into this folder (the files
-    /// source) instead of the member site (--profile).
-    #[arg(long = "files", visible_alias = "dir", global = true, value_name = "DIR")]
-    pub dir: Option<PathBuf>,
+    pub source: SourceFlags<Help>,
 
     #[command(subcommand)]
     pub command: Command,
+}
+
+/// The two sources' help, and the sign-in command `profiles add` names.
+pub struct Help;
+impl SourceHelp for Help {
+    const SIGN_IN: &'static str = "auth login --browser --profile <NAME>";
+    const FILES: &'static str = "They are the EOB statement PDFs from myuhc.com.";
+    const FILES_ALIAS: Option<&'static str> = Some("dir");
 }
 
 #[derive(Subcommand, Debug)]
@@ -48,7 +52,7 @@ pub enum Command {
     Config(ConfigCmd),
     /// The member-site logins: one profile per account (profile-list/v1).
     #[command(subcommand)]
-    Profiles(ProfilesCmd),
+    Profiles(ProfilesWithoutAdopt),
     /// The members on the plan: subscriber and dependents (patient-list/v1).
     #[command(subcommand)]
     Patients(PatientsCmd),
@@ -128,33 +132,6 @@ pub enum AuthCmd {
     /// key from the keychain (auth-reset/v1): the way out when the key is lost or
     /// damaged. Asks first; without a terminal it needs --force (exit 6).
     Reset {
-        /// Do not ask.
-        #[arg(long)]
-        force: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum ProfilesCmd {
-    /// The configured profiles, by name (profile-list/v1).
-    #[command(visible_alias = "ls")]
-    List,
-    /// Add a profile: 1 to 32 lowercase letters, digits, `-` or `_`,
-    /// starting with a letter or a digit (profile-add/v1).
-    Add { name: String },
-    /// Rename a profile, with its stored session, its members' labels and the
-    /// browser profile its --browser sign-in keeps (profile-change/v1).
-    Rename {
-        /// The profile's name now.
-        from: String,
-        /// Its new name.
-        to: String,
-    },
-    /// Remove a profile with its stored session and the browser profile its
-    /// --browser sign-in keeps (profile-remove/v1). Asks first; without a
-    /// terminal it needs --force (exit 6).
-    Remove {
-        name: String,
         /// Do not ask.
         #[arg(long)]
         force: bool,

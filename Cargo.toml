@@ -18,17 +18,17 @@ name = "uhc"
 path = "src/main.rs"
 
 [dependencies]
-pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-documents = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
+pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
+pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
+pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
+pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
+pk-cli-documents = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
+pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
 # `auth login --browser` (src/auth.rs, src/site.rs) and examples/map-site.rs.
-pk-cli-browser = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-http = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
+pk-cli-browser = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
+pk-cli-http = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
-pk-med-records = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.15" }
+pk-med-records = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.16" }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 serde = { version = "1", features = ["derive"] }
@@ -40,9 +40,10 @@ base64 = "0.22"
 libc = "0.2"
 
 [dev-dependencies]
+pk-med-records = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.16", features = ["test-util"] }
 # The unit tests build a `Captured` by hand and move the kept profile to a
 # temp dir. A dev-dependency only, so the binary is built without them.
-pk-cli-browser = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0", features = ["test-util"] }
+pk-cli-browser = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0", features = ["test-util"] }
 assert_cmd = "2"
 predicates = "3"
 

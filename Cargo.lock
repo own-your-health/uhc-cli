@@ -1508,8 +1508,8 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-auth"
-version = "0.51.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.51.0#053f8b4cb7a0882ceabb5c1222ff8f6614400e04"
+version = "0.55.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.55.0#0c53a256508db88a5d6544332b59f39acf8c9f03"
 dependencies = [
  "chacha20poly1305",
  "clap",
@@ -1526,8 +1526,8 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-browser"
-version = "0.51.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.51.0#053f8b4cb7a0882ceabb5c1222ff8f6614400e04"
+version = "0.55.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.55.0#0c53a256508db88a5d6544332b59f39acf8c9f03"
 dependencies = [
  "clap",
  "ctrlc",
@@ -1541,15 +1541,16 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-buildinfo"
-version = "0.51.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.51.0#053f8b4cb7a0882ceabb5c1222ff8f6614400e04"
+version = "0.55.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.55.0#0c53a256508db88a5d6544332b59f39acf8c9f03"
 
 [[package]]
 name = "pk-cli-config"
-version = "0.51.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.51.0#053f8b4cb7a0882ceabb5c1222ff8f6614400e04"
+version = "0.55.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.55.0#0c53a256508db88a5d6544332b59f39acf8c9f03"
 dependencies = [
  "clap",
+ "getrandom 0.4.3",
  "pk-cli-core",
  "serde",
  "serde_json",
@@ -1557,8 +1558,8 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-core"
-version = "0.51.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.51.0#053f8b4cb7a0882ceabb5c1222ff8f6614400e04"
+version = "0.55.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.55.0#0c53a256508db88a5d6544332b59f39acf8c9f03"
 dependencies = [
  "clap",
  "libc",
@@ -1569,8 +1570,8 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-documents"
-version = "0.51.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.51.0#053f8b4cb7a0882ceabb5c1222ff8f6614400e04"
+version = "0.55.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.55.0#0c53a256508db88a5d6544332b59f39acf8c9f03"
 dependencies = [
  "pk-cli-core",
  "serde",
@@ -1579,8 +1580,8 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-http"
-version = "0.51.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.51.0#053f8b4cb7a0882ceabb5c1222ff8f6614400e04"
+version = "0.55.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.55.0#0c53a256508db88a5d6544332b59f39acf8c9f03"
 dependencies = [
  "clap",
  "pk-cli-core",
@@ -1590,8 +1591,8 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-secrets"
-version = "0.51.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.51.0#053f8b4cb7a0882ceabb5c1222ff8f6614400e04"
+version = "0.55.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.55.0#0c53a256508db88a5d6544332b59f39acf8c9f03"
 dependencies = [
  "clap",
  "core-foundation 0.10.1",
@@ -1606,8 +1607,8 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-selfupdate"
-version = "0.51.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.51.0#053f8b4cb7a0882ceabb5c1222ff8f6614400e04"
+version = "0.55.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.55.0#0c53a256508db88a5d6544332b59f39acf8c9f03"
 dependencies = [
  "clap",
  "flate2",
@@ -1622,7 +1623,7 @@ dependencies = [
 [[package]]
 name = "pk-keyread"
 version = "1.0.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.51.0#053f8b4cb7a0882ceabb5c1222ff8f6614400e04"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.55.0#0c53a256508db88a5d6544332b59f39acf8c9f03"
 dependencies = [
  "core-foundation 0.10.1",
  "libc",
@@ -1632,21 +1633,23 @@ dependencies = [
 
 [[package]]
 name = "pk-med-fhir"
-version = "0.6.15"
-source = "git+https://github.com/own-your-health/medical-common?tag=v0.6.15#3250b94ddfa4f709cae5f529803ab07d604461ff"
+version = "0.6.16"
+source = "git+https://github.com/own-your-health/medical-common?tag=v0.6.16#5e66a998698414527960ea8b96cdd7610becfb37"
 dependencies = [
  "base64 0.22.1",
  "pk-cli-core",
  "pk-cli-secrets",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
 name = "pk-med-records"
-version = "0.6.15"
-source = "git+https://github.com/own-your-health/medical-common?tag=v0.6.15#3250b94ddfa4f709cae5f529803ab07d604461ff"
+version = "0.6.16"
+source = "git+https://github.com/own-your-health/medical-common?tag=v0.6.16#5e66a998698414527960ea8b96cdd7610becfb37"
 dependencies = [
+ "clap",
  "pk-cli-config",
  "pk-cli-core",
  "pk-med-fhir",

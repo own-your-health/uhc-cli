@@ -8,7 +8,7 @@
 //! `ConfigStore::update` writes owner-only and atomically: the labels name the
 //! household's members.
 
-use pk_cli_config::profile::ProfileName;
+use pk_cli_config::profile::StoredProfile;
 use pk_cli_config::ConfigStore;
 use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
@@ -126,23 +126,25 @@ fn valid_label(who: &str) -> Result<String, CliError> {
 }
 
 /// `profile`'s settings in uhc's config.
-pub fn load(store: &ConfigStore, profile: &ProfileName) -> Result<Settings, CliError> {
-    store.load::<Config>()?.profiles.settings(profile)
+pub fn load(store: &ConfigStore, profile: &StoredProfile) -> Result<Settings, CliError> {
+    let profiles = store.load::<Config>()?.profiles;
+    profiles.settings(&profiles.holder(profile)?)
 }
 
 /// Change `profile`'s settings in one locked read-modify-write
 /// (`ConfigStore::update`), so a change another run of uhc makes meanwhile
-/// is kept. Nothing is written when `change` fails or changes nothing, or
-/// when the profile is no longer configured.
+/// is kept. A rename meanwhile is followed. Nothing is written when `change`
+/// fails or changes nothing, or when the profile is no longer configured.
 pub fn update<R>(
     store: &ConfigStore,
-    profile: &ProfileName,
+    profile: &StoredProfile,
     change: impl FnOnce(&mut Settings) -> Result<R, CliError>,
 ) -> Result<R, CliError> {
     store.update(|config: &mut Config| {
-        let mut settings: Settings = config.profiles.settings(profile)?;
+        let name = config.profiles.holder(profile)?;
+        let mut settings: Settings = config.profiles.settings(&name)?;
         let done = change(&mut settings)?;
-        config.profiles.set_settings(profile, &settings)?;
+        config.profiles.set_settings(&name, &settings)?;
         Ok(done)
     })
 }
@@ -231,9 +233,18 @@ mod tests {
         )
         .unwrap();
         let store = ConfigStore::new("uhc").with_override(Some(&path)).with_lock_dir(&dir);
-        let adult1 = ProfileName::parse("adult1").unwrap();
+        let stored = |name: &str| {
+            let name = pk_cli_config::profile::ProfileName::parse(name).unwrap();
+            store.load::<Config>().unwrap().profiles.stored(&name).unwrap()
+        };
+        let adult1 = stored("adult1");
         assert!(update(&store, &adult1, |s| Ok(s.record(["ma"]))).unwrap());
-        let gone = ProfileName::parse("adult3").unwrap();
+        let gone = {
+            let gone = stored("adult2");
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, text.replace("adult2", "adult4")).unwrap();
+            gone
+        };
         assert!(update(&store, &gone, |s| Ok(s.record(["mz"]))).is_err());
         assert_eq!(load(&store, &adult1).unwrap().grants.len(), 1);
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -241,7 +252,7 @@ mod tests {
         assert_eq!(v["import_dir"], "/x");
         assert_eq!(v["profiles"]["adult1"]["theme"], "dark");
         assert_eq!(v["profiles"]["adult1"]["grants"][0]["patient"], "ma");
-        assert_eq!(v["profiles"]["adult2"], serde_json::json!({"k": 1}));
+        assert_eq!(v["profiles"]["adult4"], serde_json::json!({"k": 1}));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -21,27 +21,34 @@ use serde_json::{json, Value};
 use crate::cli::{LoginCmd, BIN};
 use crate::session::{self, Session, SessionStore, KEYCHAIN_SERVICE_ENV};
 use crate::site;
-use pk_cli_config::profile::ProfileName;
+use pk_cli_auth::profile::{browser_signin, remove_with_browser, store_signin};
+use pk_cli_config::profile::command::DropEntry;
+use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
+use pk_cli_config::profile::{ProfileName, Profiles, StorageName, StoredProfile};
 
 // ----------------------------------------------------------------- login
 
-/// `still_there` runs after the sign-in and before the session is stored: an
-/// error when the profile was renamed or removed meanwhile.
+/// `load` reads the profiles as they are now: a sign-in whose profile was
+/// removed meanwhile stores nothing.
 pub fn login(
     cmd: &LoginCmd,
-    profile: &ProfileName,
+    signed_in: &StoredProfile,
     json: bool,
     quiet: bool,
-    still_there: impl FnOnce() -> Result<(), CliError>,
+    load: impl Fn() -> Result<Profiles, CliError>,
 ) -> Result<(), CliError> {
+    check_login_flags(cmd)?;
+    login_in(&SessionStore::open()?, cmd, signed_in, json, quiet, load)
+}
+
+/// A refused combination reaches neither the keychain nor the site.
+fn check_login_flags(cmd: &LoginCmd) -> Result<(), CliError> {
     let LoginCmd {
         login,
         browser,
         user_agent,
     } = cmd;
     let manual = login.source.stdin || login.source.from_env.is_some();
-    // Flags first: a refused combination reaches neither the keychain nor
-    // the site.
     if browser.browser && manual {
         return Err(CliError::Usage(
             "--browser takes the session from the browser; drop --stdin and --from-env".into(),
@@ -70,12 +77,29 @@ pub fn login(
                 .into(),
         ));
     }
+    Ok(())
+}
+
+/// [`login`] with its flags checked, into `store`.
+pub(crate) fn login_in(
+    store: &SessionStore,
+    cmd: &LoginCmd,
+    signed_in: &StoredProfile,
+    json: bool,
+    quiet: bool,
+    load: impl Fn() -> Result<Profiles, CliError>,
+) -> Result<(), CliError> {
+    let profile = signed_in.name();
+    let LoginCmd {
+        login,
+        browser,
+        user_agent,
+    } = cmd;
     let verify = !login.no_verify;
-    let store = SessionStore::open()?;
     // Before Chrome opens or stdin is read, so no sign-in is spent on a
     // session that would not be stored.
     if !login.overwrite {
-        let stored = match store.get(profile) {
+        let stored = match store.get(signed_in) {
             Ok(found) => found.is_some(),
             Err(e) if e.reason() == Some(Reason::CredentialUnreadable) => true,
             Err(e) => return Err(e),
@@ -87,11 +111,21 @@ pub fn login(
             )));
         }
     }
-    let session = match user_agent.as_deref() {
-        None => browser_session(profile, browser.fresh_profile, verify, quiet)?,
-        Some(agent) => manual_session(&login.source.read(None)?, agent, verify, profile, site::confirm_session)?,
-    };
-    keep(&store, profile, &session, still_there)?;
+    match user_agent.as_deref() {
+        None => browser_signin(
+            &store.lock,
+            load,
+            signed_in,
+            || browser_session(signed_in, browser.fresh_profile, verify, quiet),
+            |_, session| store.put(signed_in, &session),
+            forget_browser,
+        )?,
+        Some(agent) => {
+            store.lock.before_signin()?;
+            let session = manual_session(&login.source.read(None)?, agent, verify, profile, site::confirm_session)?;
+            store_signin(&store.lock, load, signed_in, |_| store.put(signed_in, &session))?
+        }
+    }
     if verify {
         if !quiet {
             eprintln!("member-site session stored for profile `{profile}`");
@@ -109,22 +143,11 @@ pub fn login(
     Ok(())
 }
 
-/// Store `session`, unless the profile was renamed or removed while the
-/// owner signed in: it would be kept under a name nothing lists.
-fn keep(
-    store: &SessionStore,
-    profile: &ProfileName,
-    session: &Session,
-    still_there: impl FnOnce() -> Result<(), CliError>,
-) -> Result<(), CliError> {
-    still_there()?;
-    store.put(profile, session)
-}
-
 /// The session from a Chrome window: the owner signs in on the site's own
 /// page, and the capture hands over the `uhc.com` jar once a signed-in page
 /// is open and, with `verify`, [`site::confirm_candidate`] accepts it.
-fn browser_session(profile: &ProfileName, fresh: bool, verify: bool, quiet: bool) -> Result<Session, CliError> {
+fn browser_session(signed_in: &StoredProfile, fresh: bool, verify: bool, quiet: bool) -> Result<Session, CliError> {
+    let profile = signed_in.name();
     let scratch = fresh || session::hermetic();
     if scratch && !fresh && !quiet {
         eprintln!(
@@ -133,7 +156,7 @@ fn browser_session(profile: &ProfileName, fresh: bool, verify: bool, quiet: bool
     }
     let launch = Launch::new(BIN)
         .url(site::START_URL)
-        .profile_name(profile.as_str())
+        .profile_name(signed_in.storage())
         .fresh_profile(scratch)
         .login_hint(format!("{BIN} auth login --browser --profile {profile}"))
         .quiet(quiet);
@@ -218,7 +241,7 @@ fn cookie_header_from(raw: &Secret) -> Result<Secret, CliError> {
 
 /// `auth status`: local facts only, no request. `required` is true, as in
 /// `info`: without --files, every record command signs in.
-pub fn status(profile: &ProfileName, json: bool, quiet: bool) -> Result<(), CliError> {
+pub fn status(profile: &StoredProfile, json: bool, quiet: bool) -> Result<(), CliError> {
     let store = SessionStore::open()?;
     let (stored, session) = match store.get(profile) {
         Ok(session) => (session.is_some(), session),
@@ -229,10 +252,10 @@ pub fn status(profile: &ProfileName, json: bool, quiet: bool) -> Result<(), CliE
         Err(e) => return Err(e),
     };
     let mut status = AuthStatus::new(true, session.is_some(), AuthMethod::BrowserSession);
-    status.account = Some(profile.as_str().to_string());
+    status.account = Some(profile.name().to_string());
     status.credential_in_keychain = Some(stored);
     let (kept, line) = browser_profile_status(session::hermetic(), || {
-        pk_cli_browser::named_profile_exists(BIN, profile.as_str())
+        pk_cli_browser::named_profile_exists(BIN, profile.storage())
     });
     status.browser_profile = kept;
     if let (Some(line), false) = (line, quiet) {
@@ -280,7 +303,7 @@ fn browser_profile_status(
 
 // ---------------------------------------------------------------- logout
 
-pub fn logout(profile: &ProfileName, json: bool, quiet: bool) -> Result<(), CliError> {
+pub fn logout(profile: &StoredProfile, json: bool, quiet: bool) -> Result<(), CliError> {
     let done = forget_login(profile)?;
     if json {
         output::json(&done.to_json());
@@ -293,45 +316,53 @@ pub fn logout(profile: &ProfileName, json: bool, quiet: bool) -> Result<(), CliE
 /// What a login keeps, removed: the profile's session, then the browser
 /// profile its `--browser` sign-in keeps (`forget_named_profile`), which
 /// [`session::hermetic`] leaves alone. `auth logout` and `profiles remove`.
-pub fn forget_login(profile: &ProfileName) -> Result<LoggedOut, CliError> {
+pub fn forget_login(profile: &StoredProfile) -> Result<LoggedOut, CliError> {
     let store = SessionStore::open()?;
-    let forget = (!session::hermetic()).then_some(|| pk_cli_browser::forget_named_profile(BIN, profile.as_str()));
-    run_logout(|| store.delete(profile), forget, profile)
+    let forget = (!session::hermetic()).then_some(|| pk_cli_browser::forget_named_profile(BIN, profile.storage()));
+    run_logout(|| store.lock.forget(|| store.delete(profile)), forget, profile.name())
 }
 
-/// What a login keeps, moved to a new name, for `profiles rename`: the
-/// browser profile, which [`session::hermetic`] leaves alone, then the
-/// session.
-pub fn rename_login(from: &ProfileName, to: &ProfileName) -> Result<(), CliError> {
-    let store = SessionStore::open()?;
-    let browser =
-        (!session::hermetic()).then_some(|| pk_cli_browser::rename_named_profile(BIN, from.as_str(), to.as_str()));
-    run_rename(&store, browser, from, to)
+/// [`forget_login`] for `profiles remove`: refused while Chrome is open, and
+/// `drop_entry` takes the profile out of the config under the lock.
+pub fn remove_login(gone: &StoredProfile, drop_entry: DropEntry<'_>) -> Result<(), CliError> {
+    remove_from(&SessionStore::open()?, gone, forget_browser, drop_entry)
 }
 
-/// [`rename_login`]'s two moves. A session of `to`'s own is refused before
-/// either. The browser profile goes first: it is the move that refuses,
-/// while a Chrome has it open, and then nothing has moved. Each finds nothing
-/// to do once done, so running the rename again finishes one that stopped.
-fn run_rename(
+/// [`remove_login`] over `store`. It reads no keychain item.
+pub(crate) fn remove_from(
     store: &SessionStore,
-    move_browser: Option<impl FnOnce() -> Result<bool, BrowserError>>,
-    from: &ProfileName,
-    to: &ProfileName,
+    gone: &StoredProfile,
+    forget_browser: impl Fn(&StorageName) -> Result<bool, BrowserError>,
+    drop_entry: DropEntry<'_>,
 ) -> Result<(), CliError> {
-    store.check_rename(from, to)?;
-    if let Some(move_browser) = move_browser {
-        move_browser()?;
-    }
-    let unreadable = store.rename(from, to)?;
-    if unreadable > 0 {
-        eprintln!(
-            "warning: {unreadable} file(s) in {} do not decrypt and were left; if one was profile `{from}`'s \
-             session, sign in with `{BIN} auth login --browser --profile {to}`",
-            store.dir().display()
-        );
+    remove_with_browser(&store.lock, gone, forget_browser, || store.delete(gone), drop_entry).map(drop)
+}
+
+/// What `profiles leftovers` looks at: the vault, and the browser profiles
+/// unless [`session::hermetic`].
+pub fn leftovers(args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+    SessionStore::open()?.leftovers(args, found)?;
+    if !session::hermetic() {
+        for storage in pk_cli_browser::named_profiles(BIN)? {
+            found.browser_profile(storage);
+        }
     }
     Ok(())
+}
+
+/// The browser profile first: it is the step that refuses (a Chrome still
+/// open on it), with the session then left in place.
+pub fn remove_leftover(left: &Leftover) -> Result<(), CliError> {
+    forget_browser(&left.storage_name)?;
+    SessionStore::open()?.remove_leftover(left)
+}
+
+/// The kept browser profile, which [`session::hermetic`] leaves alone.
+fn forget_browser(storage: &StorageName) -> Result<bool, BrowserError> {
+    if session::hermetic() {
+        return Ok(false);
+    }
+    pk_cli_browser::forget_named_profile(BIN, storage)
 }
 
 /// What `auth logout` removed (`auth-logout/v1`).
@@ -443,7 +474,6 @@ pub fn reset(force: bool, interactive: bool, json: bool, quiet: bool) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pk_cli_auth::vault::{MemoryKeys, Vault};
 
     fn adult1() -> ProfileName {
         ProfileName::parse("adult1").unwrap()
@@ -538,7 +568,7 @@ mod tests {
     fn auth_status_reports_the_kept_browser_profile() {
         let (root, _) = temp_root("status");
         let profile = root.join(format!("piekstra.{BIN}")).join("browser-profile-adult1");
-        let exists = || pk_cli_browser::named_profile_exists_in(&root, BIN, "adult1");
+        let exists = || pk_cli_browser::named_profile_exists_in(&root, BIN, &StorageName::parse("adult1").unwrap());
         assert_eq!(browser_profile_status(false, exists), (Some(false), None));
         assert!(!root.exists(), "asking creates nothing");
 
@@ -579,7 +609,7 @@ mod tests {
             },
             Some(|| {
                 order.borrow_mut().push("profile");
-                pk_cli_browser::forget_named_profile_in(&root, BIN, "adult1")
+                pk_cli_browser::forget_named_profile_in(&root, BIN, &StorageName::parse("adult1").unwrap())
             }),
             &adult1(),
         )
@@ -604,7 +634,7 @@ mod tests {
 
         let nothing = run_logout(
             || Ok(false),
-            Some(|| pk_cli_browser::forget_named_profile_in(&root, BIN, "adult1")),
+            Some(|| pk_cli_browser::forget_named_profile_in(&root, BIN, &StorageName::parse("adult1").unwrap())),
             &adult1(),
         )
         .unwrap();
@@ -617,64 +647,6 @@ mod tests {
         assert!(left.to_json().get("browser_profile_removed").is_none());
         assert!(left.line().contains("left alone"));
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    fn stored(store: &SessionStore, name: &str) -> Option<String> {
-        let name = ProfileName::parse(name).unwrap();
-        store.get(&name).unwrap().map(|s| s.cookie_header.expose().to_string())
-    }
-
-    #[test]
-    fn a_sign_in_whose_profile_is_gone_stores_nothing() {
-        let (root, _) = temp_root("gone");
-        let store = SessionStore::with_vault(Vault::new(MemoryKeys::new(), root.join("vault")));
-        let session = Session::new(Secret::new("dummy_a=1"), None);
-        let gone = || Err(CliError::Other("renamed".into()));
-        assert!(keep(&store, &adult1(), &session, gone).is_err());
-        assert_eq!(stored(&store, "adult1"), None);
-        keep(&store, &adult1(), &session, || Ok(())).unwrap();
-        assert_eq!(stored(&store, "adult1").as_deref(), Some("dummy_a=1"));
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    /// A rename moves the browser profile, then the session. One that stops
-    /// in between is finished by running it again, and one that would meet
-    /// another session moves neither.
-    #[test]
-    fn a_rename_moves_both_and_can_be_run_again() {
-        let (root, _) = temp_root("rename");
-        let kept = |name: &str| root.join(format!("piekstra.{BIN}/browser-profile-{name}"));
-        std::fs::create_dir_all(kept("adult1")).unwrap();
-        let store = SessionStore::with_vault(Vault::new(MemoryKeys::new(), root.join("vault")));
-        let put = |name: &str, cookie: &str| {
-            let name = ProfileName::parse(name).unwrap();
-            store.put(&name, &Session::new(Secret::new(cookie), None)).unwrap()
-        };
-        put("adult1", "dummy_a=1");
-        put("adult2", "dummy_a=2");
-        let rename = |to: &str| {
-            let browser = || pk_cli_browser::rename_named_profile_in(&root, BIN, "adult1", to);
-            run_rename(&store, Some(browser), &adult1(), &ProfileName::parse(to).unwrap())
-        };
-        assert_eq!(rename("adult2").unwrap_err().exit_code(), 2);
-        assert!(kept("adult1").exists() && !kept("adult2").exists());
-        assert_eq!(stored(&store, "adult2").as_deref(), Some("dummy_a=2"));
-
-        // Chrome has the profile: nothing moves.
-        let busy = || Err(BrowserError::ProfileInUse("a Chrome has it".into()));
-        let adult3 = ProfileName::parse("adult3").unwrap();
-        assert!(run_rename(&store, Some(busy), &adult1(), &adult3).is_err());
-        assert!(stored(&store, "adult1").is_some() && stored(&store, "adult3").is_none());
-
-        // Stopped after the browser profile moved, then run again, twice.
-        assert!(pk_cli_browser::rename_named_profile_in(&root, BIN, "adult1", "adult3").unwrap());
-        for _ in 0..2 {
-            rename("adult3").unwrap();
-            assert!(!kept("adult1").exists() && kept("adult3").exists());
-            assert_eq!(stored(&store, "adult1"), None);
-            assert_eq!(stored(&store, "adult3").as_deref(), Some("dummy_a=1"));
-        }
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// Each removal runs whatever the other did, and the error says what was

@@ -32,13 +32,13 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   keychain or makes a request.
 - Stores one credential per profile, its member-site session: the
   `Cookie` header, the browser's user agent and the capture time, as the
-  vault entry `<profile>/session`. The vault (`pk_cli_auth::vault`) is
+  vault entry `<storage name>/session`. The vault (`pk_cli_auth::vault`) is
   encrypted owner-only files under `~/.config/uhc/vault/`, with one key in
   the keychain (service `piekstra.uhc`, account `vault-key`). A session never
   goes on a command line or into a log.
 - Keeps one Chrome profile per uhc profile for `auth login --browser`, so
   the site remembers the device:
-  `~/Library/Application Support/piekstra.uhc/browser-profile-<profile>`
+  `~/Library/Application Support/piekstra.uhc/browser-profile-<storage name>`
   (under `$XDG_DATA_HOME` on Linux), owner-only (`0700`, a launch is refused
   otherwise). It holds the site's cookies, which Chrome encrypts, and its
   site storage and the window's history, which only the mode protects.
@@ -46,10 +46,14 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
 - `auth logout --profile <NAME>` and `profiles remove <NAME>` remove that
   profile's session, then its Chrome profile. `auth reset` removes every
   session and the vault key.
-- `profiles rename` moves both to the new name.
+- A profile's storage name is the name it was added with, followed by 16
+  random hex digits if a release after v0.3.6 added it. `profiles rename`
+  does not change it, so both stay where they are. `profiles leftovers` lists
+  what is kept under a storage name that no profile in the config has, and
+  `--remove` deletes it after asking.
 - The config file (`~/.config/uhc/config.json`, owner-only) holds the profile
   names and, for each, its members' ids and the labels you gave them.
-  `config.json.lock` beside it is empty.
+  `config.json.lock` and `token-refresh.lock` beside it are empty.
 
 ## What uhc never does
 

@@ -6,7 +6,7 @@
 //! and deletes it by profile; nothing else in uhc knows where it lives.
 //!
 //! The entries are the vault's (`pk_cli_auth::vault`, cli-common DESIGN.md
-//! §2.5): `<profile>/session`, each in its own encrypted owner-only file
+//! §2.5): `<storage name>/session`, each in its own encrypted owner-only file
 //! under `~/.config/uhc/vault/`, all under one key, the keychain item
 //! `vault-key` in `piekstra.uhc`. A new build of uhc asks the keychain once,
 //! however many profiles are signed in, and a run with nothing stored reads
@@ -20,8 +20,11 @@
 
 use std::path::PathBuf;
 
+use pk_cli_auth::profile::{remove_vault_leftover, vault_leftovers};
+use pk_cli_auth::refresh_lock::RefreshLock;
 use pk_cli_auth::vault::{self, Vault};
-use pk_cli_config::profile::ProfileName;
+use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
+use pk_cli_config::profile::{ProfileName, StoredProfile};
 use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::{CredentialStore, Secret};
 use serde::{Deserialize, Serialize};
@@ -99,6 +102,8 @@ impl Session {
 /// The sessions, one per profile.
 pub struct SessionStore {
     vault: Vault,
+    /// Held around every write of a session.
+    pub lock: RefreshLock,
 }
 
 impl SessionStore {
@@ -109,74 +114,73 @@ impl SessionStore {
             None => Vault::for_binary(BIN)?,
             Some(service) => Vault::new(CredentialStore::new(service), test_vault_dir()?),
         };
-        Ok(SessionStore { vault })
+        let lock = match hermetic() {
+            false => RefreshLock::for_binary(BIN)?,
+            true => lock_beside(&vault),
+        };
+        Ok(SessionStore { vault, lock })
     }
 
     /// A store over `vault`: the tests' in-memory one
     /// (`Vault::new(MemoryKeys::new(), dir)`).
     pub fn with_vault(vault: Vault) -> SessionStore {
-        SessionStore { vault }
+        let lock = lock_beside(&vault);
+        SessionStore { vault, lock }
     }
 
     /// The profile's session, `None` when none is stored. An entry this uhc
     /// cannot read is an error naming the profile and the command that
     /// removes it ([`Reason::CredentialUnreadable`]), never what it holds.
-    pub fn get(&self, profile: &ProfileName) -> Result<Option<Session>, CliError> {
-        let Some(raw) = self.vault.get(&entry(profile)).map_err(|e| remedied(e, profile))? else {
+    pub fn get(&self, profile: &StoredProfile) -> Result<Option<Session>, CliError> {
+        let Some(raw) = self
+            .vault
+            .get(&entry(profile))
+            .map_err(|e| remedied(e, profile.name()))?
+        else {
             return Ok(None);
         };
         // Parsed here, not by `get_json`, so an entry that decrypts but is
         // not a session is uhc's own typed case.
-        let read: EntryIn = serde_json::from_str(raw.expose()).map_err(|_| unreadable(profile))?;
-        Session::from_entry(read).map(Some).ok_or_else(|| unreadable(profile))
+        let read: EntryIn = serde_json::from_str(raw.expose()).map_err(|_| unreadable(profile.name()))?;
+        Session::from_entry(read)
+            .map(Some)
+            .ok_or_else(|| unreadable(profile.name()))
     }
 
     /// The profile's session, for a command that reads the site: none
     /// stored is exit 3, with the sign-in that stores one.
-    pub fn load(&self, profile: &ProfileName) -> Result<Session, CliError> {
+    pub fn load(&self, profile: &StoredProfile) -> Result<Session, CliError> {
+        let name = profile.name();
         self.get(profile)?.ok_or_else(|| {
-            CliError::Auth(format!("no member-site session is stored for profile `{profile}`"))
+            CliError::Auth(format!("no member-site session is stored for profile `{name}`"))
                 .because(Reason::NoCredential)
-                .with_remedy(format!("{BIN} auth login --browser --profile {profile}"))
+                .with_remedy(format!("{BIN} auth login --browser --profile {name}"))
         })
     }
 
-    pub fn put(&self, profile: &ProfileName, session: &Session) -> Result<(), CliError> {
+    pub fn put(&self, profile: &StoredProfile, session: &Session) -> Result<(), CliError> {
         self.vault
             .put_json(&entry(profile), &session.entry())
-            .map_err(|e| remedied(e, profile))
+            .map_err(|e| remedied(e, profile.name()))
     }
 
-    /// Whether there was a session to remove. Reads no keychain item.
-    pub fn delete(&self, profile: &ProfileName) -> Result<bool, CliError> {
-        self.vault.delete(&entry(profile))
+    /// Delete the profile's session, which is all uhc keeps for it in the
+    /// vault. Whether there was one. By name, not by listing the vault
+    /// (`Vault::remove_owned`), so it needs no key: `profiles remove` and
+    /// `auth logout` work with the key lost and raise no keychain dialog.
+    pub fn delete(&self, profile: &StoredProfile) -> Result<bool, CliError> {
+        Ok(self.vault.remove_entries(profile.storage(), &[SESSION])? > 0)
     }
 
-    /// Refuse a rename that would meet a session `to` has of its own (exit
-    /// 2). The same session under both names is a rename that stopped
-    /// partway, and passes.
-    pub fn check_rename(&self, from: &ProfileName, to: &ProfileName) -> Result<(), CliError> {
-        let (from, theirs) = (entry(from), entry(to));
-        if !self.vault.contains(&from)? || !self.vault.contains(&theirs)? {
-            return Ok(());
-        }
-        let read = |name: &str| Ok::<_, CliError>(self.vault.get(name)?.map(|s| s.expose().to_string()));
-        if read(&from)? == read(&theirs)? {
-            return Ok(());
-        }
-        Err(CliError::Usage(format!(
-            "a session is already stored under the name `{to}`; nothing was renamed"
-        ))
-        .with_remedy(format!(
-            "rename to another name, or remove that session: `{BIN} profiles add {to}`, then `{BIN} profiles \
-             remove {to}`"
-        )))
+    /// The vault's part of `profiles leftovers`.
+    pub fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        vault_leftovers(&self.vault, args, &[], found)
     }
 
-    /// Move `from`'s session to `to` (`Vault::rename_profile`). How many of
-    /// the vault's files do not decrypt, so were not moved.
-    pub fn rename(&self, from: &ProfileName, to: &ProfileName) -> Result<usize, CliError> {
-        Ok(self.vault.rename_profile(from.as_str(), to.as_str())?.unreadable)
+    /// Delete the entries counted in `left`, which no profile has.
+    pub fn remove_leftover(&self, left: &Leftover) -> Result<(), CliError> {
+        self.lock.forget(|| remove_vault_leftover(&self.vault, left))?;
+        Ok(())
     }
 
     /// The vault's folder, for a message.
@@ -191,9 +195,12 @@ impl SessionStore {
     }
 }
 
+/// The one entry uhc keeps in the vault for a profile.
+const SESSION: &str = "session";
+
 /// The vault entry of a profile's session.
-fn entry(profile: &ProfileName) -> String {
-    format!("{profile}/session")
+fn entry(profile: &StoredProfile) -> String {
+    profile.storage().entry(SESSION)
 }
 
 /// The vault's errors with uhc's own commands as their remedies.
@@ -247,6 +254,11 @@ fn service_override(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// A test's lock, beside its vault.
+fn lock_beside(vault: &Vault) -> RefreshLock {
+    RefreshLock::at(vault.dir().join("../token-refresh.lock"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,8 +271,13 @@ mod tests {
         dir
     }
 
-    fn adult1() -> ProfileName {
-        ProfileName::parse("adult1").unwrap()
+    fn stored(name: &str) -> StoredProfile {
+        let p: pk_cli_config::profile::Profiles = serde_json::from_str(&format!(r#"{{"{name}":{{}}}}"#)).unwrap();
+        p.stored(&ProfileName::parse(name).unwrap()).unwrap()
+    }
+
+    fn adult1() -> StoredProfile {
+        stored("adult1")
     }
 
     #[test]
@@ -273,7 +290,7 @@ mod tests {
         );
     }
 
-    /// One entry per profile, `<profile>/session`; storing one profile's
+    /// One entry per profile, `<storage name>/session`; storing one profile's
     /// session leaves another's alone, and a store with nothing in it reads
     /// no key.
     #[test]
@@ -281,7 +298,7 @@ mod tests {
         let dir = temp_dir("entries");
         let keys = Arc::new(MemoryKeys::new());
         let store = SessionStore::with_vault(Vault::new(keys.clone(), &dir));
-        let adult2 = ProfileName::parse("adult2").unwrap();
+        let adult2 = stored("adult2");
         assert!(store.get(&adult1()).unwrap().is_none());
         assert_eq!(keys.reads(), 0, "nothing stored, nothing read");
         assert_eq!(entry(&adult1()), "adult1/session");
@@ -316,6 +333,31 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A rename moves no session, and a profile added again under a name
+    /// does not find the session of the earlier one.
+    #[test]
+    fn a_session_follows_its_profile_through_a_rename() {
+        let dir = temp_dir("rename");
+        let store = SessionStore::with_vault(Vault::new(MemoryKeys::new(), &dir));
+        let name = |n: &str| ProfileName::parse(n).unwrap();
+        let mut profiles: pk_cli_config::profile::Profiles = serde_json::from_str(r#"{"adult1":{}}"#).unwrap();
+        let session = Session::new(Secret::new("dummy_a=1"), None);
+        store.put(&profiles.stored(&name("adult1")).unwrap(), &session).unwrap();
+
+        profiles.rename(&name("adult1"), &name("adult2")).unwrap();
+        let renamed = profiles.stored(&name("adult2")).unwrap();
+        assert!(store.get(&renamed).unwrap().is_some());
+
+        assert!(profiles.add(name("adult1")));
+        let again = profiles.stored(&name("adult1")).unwrap();
+        assert!(store.get(&again).unwrap().is_none());
+        store.put(&again, &session).unwrap();
+        assert!(store.delete(&again).unwrap());
+        assert!(store.get(&again).unwrap().is_none());
+        assert!(store.get(&renamed).unwrap().is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// An entry of another shape names the profile and the command that
     /// removes it, never what it holds.
     #[test]
@@ -333,7 +375,7 @@ mod tests {
             .unwrap();
         let store = SessionStore::with_vault(vault);
         for name in ["adult1", "adult2"] {
-            let e = store.get(&ProfileName::parse(name).unwrap()).err().unwrap();
+            let e = store.get(&stored(name)).err().unwrap();
             assert_eq!(e.exit_code(), 1, "{name}");
             assert_eq!(e.reason(), Some(Reason::CredentialUnreadable), "{name}");
             assert!(!e.to_string().contains("dummy"), "{e}");
@@ -358,6 +400,30 @@ mod tests {
         let fresh = SessionStore::with_vault(Vault::new(keys, &dir));
         let e = fresh.get(&adult1()).err().unwrap();
         assert!(e.remedy().unwrap().contains("auth reset"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `profiles leftovers` lists and deletes sessions no profile has, and
+    /// leaves a configured profile's.
+    #[test]
+    fn leftovers_are_sessions_no_profile_has() {
+        let dir = std::env::temp_dir().join(format!("uhc-leftovers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = SessionStore::with_vault(Vault::new(pk_cli_auth::vault::MemoryKeys::new(), dir.join("vault")));
+        let config: pk_cli_config::profile::Profiles = serde_json::from_str(r#"{"adult1":{}}"#).unwrap();
+        for entry in ["adult1/session", "adult1.0/session", "session"] {
+            store.vault.put(entry, &Secret::new("{}")).unwrap();
+        }
+        let list = || {
+            let mut found = Leftovers::new(BIN, &config).unwrap();
+            store.leftovers(&LeftoversArgs::default(), &mut found).unwrap();
+            found.list().leftovers
+        };
+        assert_eq!(list().len(), 1);
+        assert_eq!(list()[0].storage_name.as_str(), "adult1.0");
+        store.remove_leftover(&list()[0]).unwrap();
+        assert!(list().is_empty());
+        assert_eq!(store.vault.names().unwrap(), ["adult1/session", "session"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

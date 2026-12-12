@@ -220,11 +220,10 @@ fn profiles_add_list_remove() {
         let v = list(&mut run(&["profiles", "add", name, "--json"]));
         assert_eq!(
             v,
-            serde_json::json!({ "schema": "profile-add/v1", "profile": name, "added": true })
+            serde_json::json!({ "schema": "profile-change/v1", "action": "added", "name": name })
         );
     }
-    let v = list(&mut run(&["profiles", "add", "adult1", "--json"]));
-    assert_eq!(v["added"], false);
+    run(&["profiles", "add", "adult1"]).assert().code(2);
     let v = list(&mut run(&["profiles", "list", "--json"]));
     assert_eq!(
         v["profiles"],
@@ -253,15 +252,20 @@ fn profiles_add_list_remove() {
     assert_eq!(v["profiles"]["adult3"]["grants"][0]["label"], "Kit");
     assert!(v["profiles"].get("adult2").is_none(), "{v}");
     run(&["profiles", "rename", "adult3", "adult2"]).assert().success();
+    let v = list(&mut run(&["profiles", "leftovers", "--json"]));
+    assert_eq!(v["leftovers"], serde_json::json!([]));
+    run(&["profiles", "leftovers", "--remove", "adult2"]).assert().code(6);
+    run(&["profiles", "leftovers", "--remove", "adult2", "--force"])
+        .assert()
+        .code(2);
     // Destructive: without a terminal it needs --force, decided first.
     run(&["profiles", "remove", "adult2"]).assert().code(6);
-    run(&["profiles", "remove", "adult3", "--force"]).assert().code(4);
+    run(&["profiles", "remove", "adult3", "--force"]).assert().code(2);
     let v = list(&mut run(&["profiles", "remove", "adult2", "--force", "--json"]));
-    assert_eq!(v["schema"], "profile-remove/v1");
-    assert_eq!(v["profile"], "adult2");
-    assert_eq!(v["session_removed"], false);
-    // The kept browser profile is left alone under the test service.
-    assert!(v.get("browser_profile_removed").is_none(), "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({ "schema": "profile-change/v1", "action": "removed", "name": "adult2" })
+    );
     let v = list(&mut run(&["profiles", "list", "--json"]));
     assert_eq!(v["profiles"], serde_json::json!([{ "name": "adult1" }]));
     run(&["--profile", "adult1", "profiles", "list"]).assert().code(2);
@@ -493,11 +497,15 @@ fn config_sets_nothing_and_can_drop_import_dir() {
         .stderr(predicate::str::contains("--files <DIR>"));
     run(&["config", "set", "password", "x"]).code(2);
     run(&["config", "unset", "password"]).code(2);
+    let unread = predicate::str::contains("import_dir is not read");
+    run(&["config", "show", "--json"]).success().stderr(unread.clone());
+    run(&["-q", "config", "show"]).success().stderr("");
     run(&["config", "unset", "import_dir"]).success();
-    assert_eq!(
-        read(),
-        serde_json::json!({ "profiles": { "adult1": {}, "adult2": {} } })
-    );
+    run(&["config", "show"]).success().stderr(unread.not());
+    let left = read();
+    assert_eq!(left.as_object().unwrap().len(), 1);
+    assert_eq!(left["profiles"]["adult1"], serde_json::json!({}));
+    assert!(left["profiles"]["adult2"]["storage_name"].is_string());
     run(&["config", "path"])
         .success()
         .stdout(predicate::str::contains("uhc"));

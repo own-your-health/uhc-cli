@@ -17,25 +17,42 @@
   - With no source named, the error's message lists the configured profiles
     as well as `--files`, and its wording changed. Its code (`usage`) did
     not.
-- `profiles rename <FROM> <TO>` (`profile-change/v1`): the stored session,
-  the members' labels and the kept browser profile move to the new name.
-  Close that profile's Chrome window first.
+  - `--files` on a command that reads no records (`config`, `profiles`,
+    `info`, `completions`) is exit 2. It was ignored.
+- **Breaking: `profiles add` and `profiles remove` print
+  `profile-change/v1`** (`action`, `name`), not `profile-add/v1` and
+  `profile-remove/v1`. Adding a profile that is configured is exit 2 (it was 0
+  with `added: false`), and removing one that is not is exit 2 (it was 4).
+- `profiles rename <FROM> <TO>`: the profile stays signed in and keeps its
+  labels and its browser profile. Nothing but the config changes.
+- `profiles leftovers` lists the sessions and browser profiles that no profile
+  in the config has; `--remove <STORAGE_NAME>` deletes one after asking.
+  Another `--config` of yours may still use a listed one.
+- A profile added from now on keeps its session and browser profile under a
+  storage name of its own (`storage_name` in the config). So a profile removed
+  and added again, or a config made anew, starts signed out.
+- `auth login` stores nothing when its profile was removed while you signed
+  in, and a site read writes no cookie back for one.
+- `config show` says on stderr that a stored `import_dir` is not read.
 - Two uhc commands that change the config at once both land (one could undo
   the other). A command that waits 10 seconds for the other is exit 5 and
   has changed nothing.
-- `auth login` stores nothing when its profile was renamed or removed while
-  you signed in.
-- cli-common v0.51.0 and medical-common v0.6.15 (were v0.33.5 and v0.6.10).
+- cli-common v0.55.0 and medical-common v0.6.16 (were v0.33.5 and v0.6.10).
   Building needs Rust 1.89.
 
-Upgrading: sign-ins, profiles and labels stay as they are, with the same
-vault files and the same keychain item. As after any upgrade, macOS may ask
-once for that item. Change scripts that relied on a variable or on
-`import_dir` first: v0.3.6 already takes both flags.
+Upgrading: nothing to do for sign-ins. The profiles you have keep their
+names, sessions, browser profiles and labels, in the same files and under the
+same keychain item. As after any upgrade, macOS may ask once for that item.
+Change scripts that relied on a variable or on `import_dir` first: v0.3.6
+already takes both flags.
 
-Rolling back: install v0.3.6. It reads the same config, vault and browser
-profiles, a renamed profile under its new name, and `import_dir` again if it
-was not unset. It ignores `config.json.lock`.
+Going back to v0.3.6: it works as it did as long as no profile was added or
+renamed since the upgrade. After that v0.3.6 refuses the config (exit 1, "was
+written by a newer version") and changes nothing. Before you install it,
+remove each profile added since and rename each renamed one back, with this
+release; or put back a copy of `~/.config/uhc/config.json` made before the
+first such change, and a profile added since then signs in again. v0.3.6 reads
+`import_dir` again if it was not unset.
 
 ## v0.3.6
 

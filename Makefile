@@ -69,7 +69,7 @@ smoke: build
 	@$(HERMETIC) ./target/debug/$(BIN) -q auth status --json >/dev/null 2>&1; \
 		[ $$? -eq 2 ] || { echo "smoke: auth status without --profile is not exit 2"; exit 1; }
 	@for c in "auth login" "auth status" "auth logout" "auth reset" "profiles list" "profiles add" \
-		"profiles rename" "profiles remove" "patients list" "records export" "claims list" "claims get" accumulators \
+		"profiles rename" "profiles remove" "profiles leftovers" "patients list" "records export" "claims list" "claims get" accumulators \
 		"documents list" "documents download" "import check" api; do \
 		./target/debug/$(BIN) $$c --help >/dev/null || exit 1; done
 	@if command -v pdftotext >/dev/null; then \

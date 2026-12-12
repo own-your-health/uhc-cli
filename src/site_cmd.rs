@@ -13,10 +13,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pk_cli_config::profile::ProfileName;
+use pk_cli_config::profile::{ProfileName, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{output, CliError, Paged};
 use pk_cli_documents::{fs_safe, Document, DownloadBatch, SavedDocument, SkippedDocument};
+use pk_med_records::{require_source, RecordsSource};
 use pk_med_records::{stream::skip, RawResource, RecordsWriter, Skip};
 use serde_json::Value;
 
@@ -65,7 +66,7 @@ struct Ctx<'a> {
     cli: &'a Cli,
     site: Site<'a>,
     config: &'a ConfigStore,
-    profile: &'a ProfileName,
+    profile: &'a StoredProfile,
 }
 
 impl Ctx<'_> {
@@ -111,10 +112,11 @@ fn emit_list(
 /// One member-site command as `profile`, its documents to `out`. The exit
 /// code is not 0 only for an export whose stream ended incomplete (the
 /// trailer carries the error).
-pub fn run(cli: &Cli, env: &Env, profile: &ProfileName, out: &mut dyn Write) -> Result<i32, CliError> {
+pub fn run(cli: &Cli, env: &Env, stored: &StoredProfile, out: &mut dyn Write) -> Result<i32, CliError> {
+    let profile = stored.name();
     // Reads only the config: no request, no secret (medical-common DESIGN §1).
     if let Command::Patients(PatientsCmd::Label(args)) = &cli.command {
-        return label(cli, &env.config, profile, args, out).map(|()| 0);
+        return label(cli, &env.config, stored, args, out).map(|()| 0);
     }
     if let Command::Records(RecordsCmd::Export(args)) = &cli.command {
         export_args(cli, args)?;
@@ -139,7 +141,7 @@ pub fn run(cli: &Cli, env: &Env, profile: &ProfileName, out: &mut dyn Write) -> 
         )?),
         _ => None,
     };
-    let mut site = Site::open(&env.sessions, profile, &env.base, env.pace)?;
+    let mut site = Site::open(&env.sessions, &env.config, stored, &env.base, env.pace)?;
     if let Some(day) = &env.today {
         site = site.as_of(day);
     }
@@ -147,7 +149,7 @@ pub fn run(cli: &Cli, env: &Env, profile: &ProfileName, out: &mut dyn Write) -> 
         cli,
         site,
         config: &env.config,
-        profile,
+        profile: stored,
     };
     let code = match &cli.command {
         Command::Patients(PatientsCmd::List) => patients(&ctx, out).map(|()| 0),
@@ -181,9 +183,9 @@ pub fn run(cli: &Cli, env: &Env, profile: &ProfileName, out: &mut dyn Write) -> 
 /// for the in-process tests.
 pub fn run_args(cli: &Cli, env: &Env, out: &mut dyn Write) -> Result<i32, CliError> {
     let profiles = env.config.load::<crate::app::Config>()?.profiles;
-    match crate::source::source(cli, &profiles)? {
-        crate::source::Source::Site(profile) => run(cli, env, &profile, out),
-        crate::source::Source::Files(_) => Err(CliError::Usage("a member-site command takes --profile".into())),
+    match require_source(&cli.source, &profiles, BIN, crate::app::EARLIER)? {
+        RecordsSource::Login(profile) => run(cli, env, &profile, out),
+        RecordsSource::Files(_) => Err(CliError::Usage("a member-site command takes --profile".into())),
     }
 }
 
@@ -249,15 +251,16 @@ fn member<'a>(members: &'a [Member], q: &str) -> Result<&'a Member, CliError> {
 fn label(
     cli: &Cli,
     config: &ConfigStore,
-    profile: &ProfileName,
+    stored: &StoredProfile,
     args: &PatientsLabelArgs,
     out: &mut dyn Write,
 ) -> Result<(), CliError> {
+    let profile = stored.name();
     let who = if args.clear { None } else { args.who.as_deref() };
     if who.is_some_and(|w| w.trim().is_empty()) {
         return Err(CliError::Usage("the label is empty".into()));
     }
-    let (grant, changed) = grants::update(config, profile, |settings| {
+    let (grant, changed) = grants::update(config, stored, |settings| {
         if settings.grants.is_empty() {
             return Err(
                 CliError::NotFound(format!("profile `{profile}` has no members recorded yet")).with_remedy(format!(
@@ -357,7 +360,7 @@ fn claims_get(ctx: &Ctx, q: &str, out: &mut dyn Write) -> Result<(), CliError> {
         .ok_or_else(|| {
             CliError::NotFound(format!(
                 "no claim {q} on the member site (`{BIN} --profile {} claims list`)",
-                ctx.profile
+                ctx.profile.name()
             ))
         })?;
     ctx.site.detail(&house, &mut c)?;
@@ -526,7 +529,7 @@ fn documents_download(ctx: &Ctx, args: &DownloadArgs, out: &mut dyn Write) -> Re
         return Ok(());
     }
     let id = args.id.as_deref().expect("clap requires an id without --all");
-    let d = find_document(&docs, id, ctx.profile)?;
+    let d = find_document(&docs, id, ctx.profile.name())?;
     let row = document_row(d);
     let target = match args.output.as_deref() {
         Some(p) if p.as_os_str() == "-" => None,

@@ -18,9 +18,8 @@ owns the records stream, the export file and the profile's DTOs. Every
 |---|---|
 | `src/cli.rs` | the clap tree |
 | `src/app.rs` | the commands, argument checks, output |
-| `src/auth.rs` | `auth login`, `status`, `logout` of one `--profile`, `auth reset`, and what `profiles rename` and `remove` move and remove: the browser-profile seams |
-| `src/session.rs` | `SessionStore`: get, put, rename and delete a profile's session in the vault; the only code that knows where it lives |
-| `src/source.rs` | which source a command reads (`--files` or `--profile`), and as which configured profile |
+| `src/auth.rs` | `auth login`, `status`, `logout` of one `--profile`, `auth reset`, and what `profiles remove` and `leftovers` remove: the browser-profile seams |
+| `src/session.rs` | `SessionStore`: get, put and delete a profile's session in the vault, with the lock a write holds; the only code that knows where it lives |
 | `src/site.rs` | the member site's sign-in: the browser capture, the session check (`SESSION_CHECK_URL`, `judge`) |
 | `src/client.rs` | the member-site reads: the queries (`src/site/queries/`), pacing, the cookie jar, `judge` (answers to data or exit codes), and `api_request` / `read_only_graphql`, which check an `api` request is a read before it is sent |
 | `src/portal.rs` | the site's answers into the model, with the files source's ids; `Site`, which writes the session back |
@@ -85,16 +84,16 @@ These come from the household's plan and are not negotiable.
 ## Sources
 
 A command reads the source named on its command line and nothing else
-(`src/source.rs`, medical-common DESIGN.md §1.1): `--files <DIR>` (alias
+(`pk_med_records::SourceFlags`, medical-common DESIGN.md §1.1): `--files <DIR>` (alias
 `--dir`) or `--profile <NAME>`. No variable, setting or default stands in
 for either, and no change may add one. The check comes before any vault,
-keychain or network work. A new command goes into `COMMANDS` in
+keychain or network work. A new command goes into the table in
 `tests/profile_required.rs`, which fails until it does. A profile is
 cli-common's (`pk_cli_config::profile`, DESIGN.md §2.5): configured in
-uhc's config (`profiles add`), checked by `pk_med_records::require_profile`
+uhc's config (`profiles add`), checked by `pk_med_records::require_source`
 (missing, malformed or unknown is exit 2 listing the configured names). The
 config is written only by `ConfigStore::update` (locked), after any site,
-vault or browser work, never by `load` then `save`. A session is the vault entry `<profile>/session`
+vault or browser work, never by `load` then `save`. A session is the vault entry `<storage name>/session`
 (`pk_cli_auth::vault::Vault::for_binary("uhc")`: one keychain item,
 `vault-key` in `piekstra.uhc`, and an encrypted file per entry under
 `~/.config/uhc/vault/`), and a `--browser` sign-in runs in the profile's own
@@ -102,11 +101,17 @@ kept Chrome profile (`Launch::profile_name`). A profile's settings in the
 config hold its grants (`src/grants.rs`, medical-common DESIGN §1.1): a
 site read that lists a member the profile has no grant for records one, so
 reads write uhc's config too (never UHC), and `patients label` sets a
-grant's label. `profiles rename` (cli-common's, over `app::Host`) moves the
-browser profile, the session, then the config entry, and finishes when run
-again after a failure. `profiles remove` removes the session and that browser
-profile before the profile, and the grants go with the profile's settings;
-`auth reset` is `Vault::clear`. The vault's remedies are replaced with
+grant's label. What uhc keeps for a profile is keyed by its storage name
+(`StoredProfile::storage`), never by the name its owner gave it, so `profiles
+rename` is one config write. A profile v0.3.6 or earlier added is stored
+under its name (`tests/fixtures/written-by-v0.3.6.json` holds what it wrote).
+The `profiles` commands are cli-common's over `app::Host`. `profiles remove`
+removes the session and that browser profile before the profile, and the
+grants go with the profile's settings. It and `auth logout` delete the session
+by name (`SessionStore::delete`), so neither needs the vault's key. Every
+write of a session holds the refresh lock and checks that the profile is still
+there: a sign-in in `auth::login_in`, a read's write-back in
+`portal::Site::finish`. `auth reset` is `Vault::clear`. The vault's remedies are replaced with
 uhc's commands.
 
 The member-site sign-in is in place (`auth login --browser` through
