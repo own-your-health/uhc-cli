@@ -737,4 +737,46 @@ mod tests {
         assert!(asked.contains("Every --config shares the vault"), "{asked}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Counting the other configs' sessions asks the person nothing: with a
+    /// keychain that would show a dialog, the question leaves the number out.
+    #[test]
+    fn a_resets_question_raises_no_keychain_dialog() {
+        use pk_cli_auth::vault::{KeyStore, MemoryKeys, Vault};
+        use pk_cli_secrets::QuietRead;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::Arc;
+
+        /// A keychain whose item opens only through a dialog, as after an
+        /// upgrade: each `get` is one.
+        struct Asks(MemoryKeys, AtomicUsize);
+        impl KeyStore for Asks {
+            fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
+                self.1.fetch_add(1, SeqCst);
+                self.0.get(account)
+            }
+            fn set(&self, account: &str, value: &Secret) -> Result<(), CliError> {
+                self.0.set(account, value)
+            }
+            fn delete(&self, account: &str) -> Result<bool, CliError> {
+                self.0.delete(account)
+            }
+            fn get_quiet(&self, _: &str) -> Result<QuietRead, CliError> {
+                Ok(QuietRead::NeedsPerson)
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("uhc-auth-quiet-{}", std::process::id()));
+        let keys = Arc::new(Asks(MemoryKeys::new(), AtomicUsize::new(0)));
+        let open = || SessionStore::with_vault(Vault::new(keys.clone(), dir.join("vault")));
+        let profiles: Profiles = serde_json::from_str(r#"{"adult1":{}}"#).unwrap();
+        let session = Session::new(Secret::new("dummy_a=1"), None);
+        open().put(&profiles.stored(&adult1()).unwrap(), &session).unwrap();
+
+        keys.1.store(0, SeqCst);
+        let asked = reset_question(&open(), || Ok(Profiles::default()));
+        assert!(!asked.contains("of them"), "{asked}");
+        assert_eq!(keys.1.load(SeqCst), 0, "a dialog");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
