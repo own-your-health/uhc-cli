@@ -269,7 +269,7 @@ uhc auth logout --profile adult1              # removes the session, then the br
 uhc profiles rename adult1 home               # it stays signed in, with its labels
 uhc profiles remove home                      # the browser profile, the session, then the profile
 uhc profiles leftovers                        # what is kept for no profile in this config
-uhc auth reset                                # every profile's session and the vault's key
+uhc auth reset                                # every session and the vault's key, for every --config
 ```
 
 Before a session is stored, one member-site read checks it (a one-field
@@ -288,7 +288,7 @@ site's edge refuses a request without a browser's user agent, so a
 The session never goes on a command line or into a log, and on disk only
 encrypted. One keychain item for every profile means a new build of uhc
 asks the keychain once, and a run with nothing stored reads no item at all
-(cli-common DESIGN.md §2.5). `auth reset` is for a lost or damaged key:
+(cli-common DESIGN.md §2.5). Every `--config` shares it. `auth reset` is for a lost or damaged key:
 it asks first, and without a terminal needs `--force`.
 
 ## Try it on synthetic data

@@ -50,7 +50,8 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   session, then the profile from the config. With Chrome open on it, it
   refuses and removes nothing.
 - `auth reset` removes every session and the vault key, and no Chrome
-  profile.
+  profile. Every `--config` shares the vault, so this covers the profiles of
+  all of them.
 - A profile's storage name is the name it was added with, followed by 16
   random hex digits if a release after v0.3.6 added it. `profiles rename`
   does not change it, so both stay where they are. `profiles leftovers` lists

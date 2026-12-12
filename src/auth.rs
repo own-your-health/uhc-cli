@@ -447,19 +447,50 @@ fn run_logout(
 
 // ----------------------------------------------------------------- reset
 
-/// `auth reset`: every profile's session and the vault's key, removed under
-/// the refresh lock and the vault's key lock (`SessionStore::clear`). For a key that is lost or damaged,
-/// when no session reads; the profiles and the kept browser profiles stay.
+/// What `auth reset` asks. One vault serves every `--config`, so it names
+/// how many sessions no profile of this one has, when the vault can be
+/// listed without a keychain dialog; its key is often why one resets it.
+fn reset_question(store: &SessionStore, load: impl FnOnce() -> Result<Profiles, CliError>) -> String {
+    let quietly = LeftoversArgs {
+        no_dialog: true,
+        ..Default::default()
+    };
+    let others = load().and_then(|profiles| {
+        let mut found = Leftovers::new(BIN, &profiles)?;
+        store.leftovers(&quietly, &mut found)?;
+        Ok(found.list().leftovers.iter().map(|l| l.entries).sum::<usize>())
+    });
+    let others = match others {
+        Ok(0) | Err(_) => String::new(),
+        Ok(1) => ", 1 of them of no profile in this config".into(),
+        Ok(n) => format!(", {n} of them of no profile in this config"),
+    };
+    format!(
+        "Remove every member-site session in uhc's vault{others}, and the vault's key? Every --config shares the \
+         vault. Each profile signs in again after"
+    )
+}
+
+/// `auth reset`: every session in the vault and its key, whichever `--config`
+/// they are of, removed under the refresh lock and the vault's key lock
+/// (`SessionStore::clear`). For a key that is lost or damaged, when no
+/// session reads; the profiles and the kept browser profiles stay.
 /// Destructive, so it asks on a terminal and needs `--force` otherwise
 /// (exit 6), decided before the vault is opened.
-pub fn reset(force: bool, interactive: bool, json: bool, quiet: bool) -> Result<(), CliError> {
-    let what = "remove every profile's member-site session and the vault's key";
+pub fn reset(
+    force: bool,
+    interactive: bool,
+    json: bool,
+    quiet: bool,
+    load: impl FnOnce() -> Result<Profiles, CliError>,
+) -> Result<(), CliError> {
+    let what = "remove every --config's member-site sessions and the vault's key";
     pk_cli_core::confirm::require_confirmable(force, interactive, what)?;
-    pk_cli_core::confirm::confirm(
-        force,
-        "Remove every profile's stored member-site session and the vault's key? Each profile signs in again after",
-    )?;
-    let removed = SessionStore::open()?.clear()?;
+    let store = SessionStore::open()?;
+    if !force {
+        pk_cli_core::confirm::confirm(force, &reset_question(&store, load))?;
+    }
+    let removed = store.clear()?;
     if json {
         output::json(&json!({ "schema": "auth-reset/v1", "sessions_removed": removed }));
     } else if !quiet {
@@ -677,5 +708,33 @@ mod tests {
         assert!(profile_ran.get());
         assert!(e.to_string().contains("the browser profile was removed"), "{e}");
         assert!(e.to_string().contains("auth logout --profile adult1"), "{e}");
+    }
+
+    /// One vault serves every `--config`: the question says so, with how many
+    /// sessions are of no profile here. With the key lost it cannot tell.
+    #[test]
+    fn a_reset_says_what_it_takes_from_other_configs() {
+        use pk_cli_auth::vault::{MemoryKeys, Vault};
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("uhc-auth-reset-{}", std::process::id()));
+        let keys = Arc::new(MemoryKeys::new());
+        let open = || SessionStore::with_vault(Vault::new(keys.clone(), dir.join("vault")));
+        let profiles = |names: &str| -> Profiles { serde_json::from_str(names).unwrap() };
+        let both = profiles(r#"{"adult1":{},"adult2":{}}"#);
+        for name in ["adult1", "adult2"] {
+            let profile = both.stored(&ProfileName::parse(name).unwrap()).unwrap();
+            let session = Session::new(Secret::new("dummy_a=1"), None);
+            open().put(&profile, &session).unwrap();
+        }
+        let asked = reset_question(&open(), || Ok(both.clone()));
+        assert!(!asked.contains("of them"), "{asked}");
+        let one = profiles(r#"{"adult1":{}}"#);
+        let asked = reset_question(&open(), || Ok(one.clone()));
+        assert!(asked.contains("vault, 1 of them of no profile"), "{asked}");
+        keys.forget();
+        let asked = reset_question(&open(), || Ok(one.clone()));
+        assert!(!asked.contains("of them"), "{asked}");
+        assert!(asked.contains("Every --config shares the vault"), "{asked}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
