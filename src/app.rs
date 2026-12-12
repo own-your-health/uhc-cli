@@ -1452,6 +1452,47 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Sign-ins of one profile that overlap store one entry, whichever ends
+    /// last, so a sign-out or a removal leaves nothing in the vault.
+    #[test]
+    fn overlapping_sign_ins_leave_one_entry() {
+        let keys = std::sync::Arc::new(MemoryKeys::new());
+        let (dir, config, sessions) = home("overlap", r#"{"adult1":{}}"#, keys.clone());
+        let adult1 = configured(&config).unwrap().stored(&name("adult1")).unwrap();
+        let entries = || {
+            let files = std::fs::read_dir(dir.join("vault")).unwrap();
+            let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+            names.filter(|f| !f.starts_with('.')).count()
+        };
+        let both = std::sync::Barrier::new(2);
+        let sign_in = |cookie: &str| {
+            let session = Session::new(Secret::new(cookie), None);
+            both.wait();
+            let store = SessionStore::with_vault(Vault::new(keys.clone(), dir.join("vault")));
+            let load = || configured(&config);
+            pk_cli_auth::profile::store_signin(&store.lock, load, &adult1, |_| store.put(&adult1, &session)).unwrap();
+        };
+        for removal in [false, true] {
+            std::thread::scope(|s| {
+                s.spawn(|| sign_in("dummy_a=1"));
+                s.spawn(|| sign_in("dummy_b=2"));
+            });
+            assert_eq!(entries(), 1);
+            if removal {
+                let drop_entry = || {
+                    config
+                        .update(|c: &mut Config| Ok(c.profiles.remove(&name("adult1"))))
+                        .map(drop)
+                };
+                crate::auth::remove_from(&sessions, &adult1, |_| Ok(true), &drop_entry).unwrap();
+            } else {
+                assert!(sessions.lock.forget(|| sessions.delete(&adult1)).unwrap());
+            }
+            assert_eq!(entries(), 0, "removal: {removal}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A keychain that would ask: a read of it fails the test.
     struct WouldAsk;
     impl pk_cli_auth::vault::KeyStore for WouldAsk {

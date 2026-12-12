@@ -31,6 +31,8 @@
   `profile-change/v1`** (`action`, `name`), not `profile-add/v1` and
   `profile-remove/v1`. Adding a profile that is configured is exit 2 (it was 0
   with `added: false`), and removing one that is not is exit 2 (it was 4).
+  A setup step that may run twice checks `profiles list --json` first, and
+  adds only a name that is not in it.
 - `profiles rename <FROM> <TO>`: the profile stays signed in and keeps its
   labels and its browser profile. Nothing but the config changes.
 - `profiles leftovers` lists the sessions and browser profiles that no profile
