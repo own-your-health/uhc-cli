@@ -102,7 +102,9 @@ pub(crate) fn login_in(
     // Before Chrome opens or stdin is read, so no sign-in is spent on a
     // session that would not be stored.
     // The key is read whoever's entry is there: without it nothing can be
-    // stored, for a profile that has no session yet either.
+    // stored, for a profile that has no session yet either. Not with an empty
+    // vault, though its keychain item can still be there (`auth logout` leaves
+    // it): then the first read of the key is the one that stores.
     store.check_key()?;
     let stored = match store.held(signed_in)? {
         Held::Nothing => false,
@@ -461,7 +463,10 @@ fn run_logout(
                 session_said(session_removed)
             ))
         })?;
-    settled?;
+    settled.map_err(|e| match e.remedy() {
+        None => e.with_remedy(format!("{}; {again}", profile_said(browser_profile_removed))),
+        Some(_) => e,
+    })?;
     Ok(LoggedOut {
         session_removed,
         browser_profile_removed,
@@ -533,10 +538,14 @@ mod tests {
         ProfileName::parse("adult1").unwrap()
     }
 
-    /// A refresh lock that nobody else has.
-    fn free_lock() -> RefreshLock {
-        let dir = std::env::temp_dir().join(format!("uhc-auth-lock-{}", std::process::id()));
-        RefreshLock::at(dir.join("token-refresh.lock"))
+    /// A refresh lock of the caller's own: tests run at once, and one that
+    /// finds its lock held deletes twice.
+    fn own_lock() -> RefreshLock {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("uhc-auth-lock-{}-{n}", std::process::id());
+        RefreshLock::at(std::env::temp_dir().join(name).join("token-refresh.lock"))
     }
 
     #[test]
@@ -663,7 +672,7 @@ mod tests {
         std::fs::create_dir_all(profile.join("Default")).unwrap();
         let order = std::cell::RefCell::new(Vec::new());
         let done = run_logout(
-            &free_lock(),
+            &own_lock(),
             || {
                 order.borrow_mut().push("keychain");
                 Ok(true)
@@ -694,7 +703,7 @@ mod tests {
         );
 
         let nothing = run_logout(
-            &free_lock(),
+            &own_lock(),
             || Ok(false),
             Some(|| pk_cli_browser::forget_named_profile_in(&root, BIN, &StorageName::parse("adult1").unwrap())),
             &adult1(),
@@ -706,7 +715,7 @@ mod tests {
         );
 
         let left = run_logout(
-            &free_lock(),
+            &own_lock(),
             || Ok(false),
             None::<fn() -> Result<bool, BrowserError>>,
             &adult1(),
@@ -722,7 +731,7 @@ mod tests {
     #[test]
     fn a_logout_that_fails_halfway_says_what_was_done() {
         let e = run_logout(
-            &free_lock(),
+            &own_lock(),
             || Ok(true),
             Some(|| Err(BrowserError::ProfileInUse("a Chrome has it".into()))),
             &adult1(),
@@ -734,7 +743,7 @@ mod tests {
 
         let browser = || -> Result<bool, BrowserError> { panic!("the browser profile was touched") };
         let e = run_logout(
-            &free_lock(),
+            &own_lock(),
             || Err(CliError::Keychain("denied".into())),
             Some(browser),
             &adult1(),
@@ -922,6 +931,9 @@ mod tests {
                 let e = sign_in(&open(refusing.clone()), who).unwrap_err();
                 assert_eq!((e.exit_code(), files()), (code, before.clone()), "{e}");
             }
+            // What `auth status` goes by: refused is not damaged.
+            let e = open(refusing.clone()).held(&held).err().unwrap();
+            assert_eq!((e.exit_code(), files()), (code, before.clone()), "{e}");
             let e = remove_leftover_from(&open(refusing), &left, touched).unwrap_err();
             assert_eq!((e.exit_code(), files()), (code, before.clone()));
         }
@@ -954,16 +966,19 @@ mod tests {
     /// its own names the command to run again.
     #[test]
     fn a_logout_without_the_lock_removes_the_browser_profile_too() {
-        let lock = free_lock().wait_at_most(std::time::Duration::from_millis(50));
+        let lock = own_lock().wait_at_most(std::time::Duration::from_millis(50));
         let forgotten = Cell::new(false);
         let browser = || {
             forgotten.set(true);
             Ok(true)
         };
-        let held = |f: &dyn Fn() -> Result<LoggedOut, CliError>| free_lock().hold(|| Ok(f())).unwrap();
+        let held = |f: &dyn Fn() -> Result<LoggedOut, CliError>| RefreshLock::at(lock.path()).hold(|| Ok(f())).unwrap();
         let e = held(&|| run_logout(&lock, || Ok(true), Some(browser), &adult1())).unwrap_err();
         assert_eq!(e.exit_code(), 5, "{e}");
         assert!(forgotten.replace(false), "the browser profile stayed");
+        let remedy = e.remedy().unwrap();
+        assert!(remedy.contains("the browser profile was removed"), "{remedy}");
+        assert!(remedy.contains(&format!("{BIN} auth logout --profile")), "{remedy}");
 
         let stays = || Err(CliError::Other("deleting the entry: no".into()));
         let e = run_logout(&lock, stays, Some(browser), &adult1()).unwrap_err();

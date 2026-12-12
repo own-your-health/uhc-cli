@@ -308,7 +308,7 @@ mod tests {
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("uhc-session-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        dir
+        dir.join("vault")
     }
 
     fn stored(name: &str) -> StoredProfile {
@@ -370,7 +370,7 @@ mod tests {
         assert!(!store.delete(&adult1()).unwrap());
         assert!(store.load(&adult1()).err().unwrap().is_auth());
         assert_eq!(store.clear().unwrap(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     /// A rename moves no session, and a profile added again under a name
@@ -395,7 +395,7 @@ mod tests {
         assert!(store.delete(&again).unwrap());
         assert!(store.get(&again).unwrap().is_none());
         assert!(store.get(&renamed).unwrap().is_some());
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     /// An entry of another shape names the profile and the command that
@@ -424,7 +424,7 @@ mod tests {
                 "{e}"
             );
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     /// Entries with no key to read them: the remedy is `auth reset`.
@@ -440,7 +440,7 @@ mod tests {
         let fresh = SessionStore::with_vault(Vault::new(keys, &dir));
         let e = fresh.get(&adult1()).err().unwrap();
         assert!(e.remedy().unwrap().contains("auth reset"), "{e}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     /// A read writes its session back while `auth reset` runs: the reset
@@ -471,7 +471,7 @@ mod tests {
             assert_eq!(reset.join().unwrap().unwrap(), 1);
         });
         assert!(open().get(&adult1()).unwrap().is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     /// `profiles leftovers` lists and deletes sessions no profile has, and

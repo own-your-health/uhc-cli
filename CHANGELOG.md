@@ -12,7 +12,8 @@
     place.
   - `auth login` read the key only to store the session, after you had signed
     in, when the profile had no session yet or with `--overwrite`. It reads the
-    key before the window opens or stdin is read.
+    key before the window opens or stdin is read. With nothing stored for any
+    profile it still reads the key only to store the session.
   - `auth login` and `auth status` could take a refused or unanswered read for
     a damaged session. Both now say what happened (exit 3).
   `profiles remove` with the keychain out of reach still deletes the browser
