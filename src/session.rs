@@ -188,7 +188,8 @@ impl SessionStore {
         self.vault.dir()
     }
 
-    /// Remove every profile's session and the vault's key (`auth reset`).
+    /// Remove every session and the vault's key, for every `--config`
+    /// (`auth reset`).
     /// How many entries were removed. Through the lock, as every removal is,
     /// so a read that is finishing cannot put its session back.
     pub fn clear(&self) -> Result<usize, CliError> {
@@ -211,7 +212,7 @@ fn remedied(e: CliError, profile: &ProfileName) -> CliError {
             .with_remedy(format!("{BIN} auth logout --profile {profile}, then sign in again"))
             .because(Reason::CredentialUnreadable),
         Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
-            "{BIN} auth reset removes every profile's session and the key; then sign in again"
+            "{BIN} auth reset removes every session and the key, for every --config; then sign in again"
         )),
         _ => e,
     }

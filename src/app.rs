@@ -200,7 +200,13 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
     match &cli.command {
         Command::Auth(AuthCmd::Reset { force }) => {
             cli.source.refuse(BIN, "auth reset")?;
-            crate::auth::reset(*force, cli.common.interactive(), cli.common.json, cli.common.quiet)
+            crate::auth::reset(
+                *force,
+                cli.common.interactive(),
+                cli.common.json,
+                cli.common.quiet,
+                profiles,
+            )
         }
         Command::Auth(cmd) => auth(&ctx(no_dir()), cmd, &profiles()?),
         Command::Config(cmd) => {

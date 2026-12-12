@@ -128,9 +128,10 @@ pub enum AuthCmd {
     /// Remove the profile's stored session, then the browser profile its
     /// --browser sign-in keeps (auth-logout/v1).
     Logout,
-    /// Remove every profile's stored session from the vault and the vault's
-    /// key from the keychain (auth-reset/v1): the way out when the key is lost or
-    /// damaged. Asks first; without a terminal it needs --force (exit 6).
+    /// Remove every stored session from the vault and the vault's key from the
+    /// keychain (auth-reset/v1): the way out when the key is lost or damaged.
+    /// Every --config shares the one vault, so the sessions of the others go
+    /// too. Asks first; without a terminal it needs --force (exit 6).
     Reset {
         /// Do not ask.
         #[arg(long)]

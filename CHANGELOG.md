@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `auth reset` says what it covers: every `--config` shares the vault, so the
+  sessions of all of them go. The question gives the number of sessions that
+  no profile of this config has, when the vault can be listed without a
+  keychain dialog. What it removes has not changed.
+
 ## v0.4.0
 
 - **Breaking: every command that reads records or uses a sign-in names its
