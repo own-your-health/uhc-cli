@@ -76,6 +76,8 @@ const MAKES_A_REQUEST: &[&str] = &["self-update", "--check"];
 
 // ------------------------------------------------- the same for every CLI
 
+/// A CLI with one source uses only some of these.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Needs {
     /// `--profile <NAME>`, and refuses `--files`.
