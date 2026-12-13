@@ -187,6 +187,13 @@ impl SessionStore {
             .map_err(|e| remedied(e, profile.name()))
     }
 
+    /// Whether the keychain can be reached at all, asked before a removal, which
+    /// deletes by name and needs no key: one out of reach would fail once the
+    /// browser profile is gone.
+    pub fn reachable(&self) -> Result<(), CliError> {
+        self.vault.reachable()
+    }
+
     /// Delete the profile's session, which is all uhc keeps for it in the
     /// vault. Whether there was one. By name, not by listing the vault
     /// (`Vault::remove_owned`), so it needs no key: `profiles remove` and

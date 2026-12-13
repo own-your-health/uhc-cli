@@ -200,7 +200,9 @@ has `counted`: `false` on a line the claim's totals leave out (docs/fhir.md),
 
 Exit codes: 0 ok, 1 other (pdftotext missing), 2 usage, 3 sign-in not
 finished or session refused, 4 not found, 5 the statements could not be
-read (layout changed), the member site's answer could not decide, or another
+read (layout changed), the member site's answer could not decide, the
+keychain is out of reach (`keychain_unreachable`: `auth logout` and `profiles
+remove` change nothing then), or another
 uhc held the config's lock for 10 seconds (run it again), 6 a
 destructive command (`auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal
 to ask on and without `--force`.

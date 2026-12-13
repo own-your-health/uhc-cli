@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.5.0
+
+On cli-common v0.56.0 and medical-common v0.6.19 (from v0.55.0 and v0.6.16).
+
+**Breaking**
+
+- A keychain that did not give the vault's key has `error.reason`
+  `key_not_read`: exit 1 for a denied dialog, exit 3 for a refusal or a dialog
+  nobody answered within uhc's wait. A lost key is `vault_key_unusable`, a
+  keychain out of reach `keychain_unreachable` (exit 5). `credential_unreadable`
+  is only a stored session that is damaged.
+- `profiles remove` with the keychain out of reach changes nothing (exit 5). It
+  deleted the browser profile before it stopped.
+
+**Fixed**
+
+- `auth logout` whose session was deleted while another uhc held the lock, with
+  a Chrome open on the browser profile as well, reported only the browser
+  profile's error. The removal's error comes first, since it says to run the
+  command again, and the browser's is a warning.
+
 ## v0.4.1
 
 - A keychain that denies the read, does not answer or is out of reach no longer
