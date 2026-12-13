@@ -48,10 +48,10 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   the Chrome profile stays, and the command says so. With the keychain out of
   reach both stay. uhc does not sign out of the member site: the session ends
   there by itself.
-- `profiles remove <NAME>` removes the Chrome profile first, then the
-  session, then the profile from the config. With Chrome open on it, it
-  refuses and removes nothing. With the keychain out of reach the Chrome
-  profile is gone and the session stays (exit 5); run it again to finish.
+- `profiles remove <NAME>` asks whether the keychain can be reached, then
+  removes the Chrome profile, then the session, then the profile from the
+  config. With Chrome open on it, or the keychain out of reach (exit 5), it
+  refuses and removes nothing.
 - `auth reset` removes every session and the vault key, and no Chrome
   profile. Every `--config` shares the vault, so this covers the profiles of
   all of them.

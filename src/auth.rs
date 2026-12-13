@@ -983,10 +983,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A session that was deleted while another process kept the refresh lock:
-    /// the browser profile goes too, and the error is the lock's. A session
-    /// that stayed keeps the browser profile, and an error with no remedy of
-    /// its own names the command to run again.
     /// The session deleted while another process kept the lock, and a Chrome
     /// open on the browser profile: the error is the lock's, which says to run
     /// the command again, and the browser's is a warning.
@@ -1003,6 +999,10 @@ mod tests {
         assert!(e.message().contains("a Chrome has it"), "{e}");
     }
 
+    /// A session that was deleted while another process kept the refresh lock:
+    /// the browser profile goes too, and the error is the lock's. A session
+    /// that stayed keeps the browser profile, and an error with no remedy of
+    /// its own names the command to run again.
     #[test]
     fn a_logout_without_the_lock_removes_the_browser_profile_too() {
         let lock = own_lock().wait_at_most(std::time::Duration::from_millis(50));

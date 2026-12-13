@@ -106,8 +106,10 @@ grant's label. What uhc keeps for a profile is keyed by its storage name
 rename` is one config write. A profile v0.3.6 or earlier added is stored
 under its name (`tests/fixtures/written-by-v0.3.6.json` holds what it wrote).
 The `profiles` commands are cli-common's over `app::Host`. `profiles remove`
-removes the session and that browser profile before the profile, and the
-grants go with the profile's settings. It and `auth logout` delete the session
+asks whether the keychain can be reached (`SessionStore::reachable`, which
+reads nothing and raises no dialog), then removes that browser profile and the
+session before the profile, and the grants go with the profile's settings; with
+the keychain out of reach it is exit 5 with nothing changed. It and `auth logout` delete the session
 by name (`SessionStore::delete`), so neither needs the vault's key. Every
 write of a session holds the refresh lock and checks that the profile is still
 there: a sign-in in `auth::login_in`, a read's write-back in
