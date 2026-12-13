@@ -342,7 +342,15 @@ pub(crate) fn remove_from(
     forget_browser: impl Fn(&StorageName) -> Result<bool, BrowserError>,
     drop_entry: DropEntry<'_>,
 ) -> Result<(), CliError> {
-    remove_with_browser(&store.lock, gone, forget_browser, || store.delete(gone), drop_entry).map(drop)
+    remove_with_browser(
+        &store.lock,
+        gone,
+        || store.reachable(),
+        forget_browser,
+        || store.delete(gone),
+        drop_entry,
+    )
+    .map(drop)
 }
 
 /// What `profiles leftovers` looks at: the vault, and the browser profiles
@@ -454,15 +462,21 @@ fn run_logout(
             Ok(()) => CliError::Other("the session was not deleted".into()),
         });
     };
-    let browser_profile_removed = forget_profile
-        .map(|forget| forget().map_err(CliError::from))
-        .transpose()
-        .map_err(|e| {
-            e.with_remedy(format!(
+    let browser = forget_profile.map(|forget| forget()).transpose();
+    // The removal's error comes first: it says to run the command again. The
+    // browser profile's is then a warning.
+    if let (Err(_), Err(e)) = (&settled, &browser) {
+        eprintln!("warning: {e}");
+    }
+    let browser_profile_removed = match (&settled, browser) {
+        (Err(_), Err(_)) => None,
+        (_, browser) => browser.map_err(|e| {
+            CliError::from(e).with_remedy(format!(
                 "{}; the browser profile is all that is left: {again}",
                 session_said(session_removed)
             ))
-        })?;
+        })?,
+    };
     settled.map_err(|e| match e.remedy() {
         None => e.with_remedy(format!("{}; {again}", profile_said(browser_profile_removed))),
         Some(_) => e,
@@ -829,19 +843,16 @@ mod tests {
     /// no key, and stops only where nothing can be deleted.
     #[test]
     fn a_keychain_that_refuses_stops_with_nothing_changed() {
-        use pk_cli_auth::vault::{KeyStore, MemoryKeys, Vault};
+        use pk_cli_auth::vault::{KeyStore, MemoryKeys, Refusal, Vault};
         use pk_cli_core::Reason;
         use pk_cli_secrets::Secret;
         use std::sync::Arc;
         use std::time::Duration;
         const WAIT: Duration = Duration::from_millis(300);
-        struct Refuses(Arc<MemoryKeys>, Option<fn() -> CliError>);
-        impl KeyStore for Refuses {
+        /// A dialog that nobody answers within uhc's wait.
+        struct Unanswered(Arc<MemoryKeys>);
+        impl KeyStore for Unanswered {
             fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
-                if let Some(refusal) = self.1 {
-                    return Err(refusal());
-                }
-                // A dialog that nobody answers.
                 std::thread::sleep(WAIT * 3);
                 self.0.get(account)
             }
@@ -852,8 +863,6 @@ mod tests {
                 self.0.delete(account)
             }
         }
-        let denied = || CliError::Keychain("reading credential: not allowed".into());
-        let refused = || CliError::Auth("the keychain refused the read".into()).because(Reason::CredentialUnreadable);
         let dir = std::env::temp_dir().join(format!("uhc-auth-refused-{}", std::process::id()));
         let keys = Arc::new(MemoryKeys::new());
         let open = |keys: Arc<dyn KeyStore>| {
@@ -901,14 +910,20 @@ mod tests {
             all.into_iter().map(read).collect::<Vec<_>>()
         };
         let before = files();
-        let refusals: [(i32, Arc<dyn KeyStore>); 4] = [
-            (1, Arc::new(Refuses(keys.clone(), Some(denied)))),
-            (3, Arc::new(Refuses(keys.clone(), Some(refused)))),
-            (3, Arc::new(Refuses(keys.clone(), None))),
-            (5, keys.clone()),
+        // As cli-common's own stand-in refuses (`MemoryKeys::refuse`): denied
+        // (exit 1) and refused by macOS (exit 3), both `key_not_read`; then a
+        // dialog nobody answers (exit 3) and a keychain out of reach (exit 5).
+        let refusals: [(i32, Option<Refusal>, Arc<dyn KeyStore>); 4] = [
+            (1, Some(Refusal::Denied), keys.clone()),
+            (3, Some(Refusal::Refused), keys.clone()),
+            (3, None, Arc::new(Unanswered(keys.clone()))),
+            (5, None, keys.clone()),
         ];
         let touched = |_: &StorageName| -> Result<bool, BrowserError> { panic!("the browser profile was touched") };
-        for (code, refusing) in refusals {
+        for (code, refusal, refusing) in refusals {
+            if let Some(how) = refusal {
+                keys.refuse(how);
+            }
             if code == 5 {
                 keys.cut_off();
                 let forget = Some(|| touched(held.storage()));
@@ -934,14 +949,22 @@ mod tests {
             // What `auth status` goes by: refused is not damaged.
             let e = open(refusing.clone()).held(&held).err().unwrap();
             assert_eq!((e.exit_code(), files()), (code, before.clone()), "{e}");
+            if code < 5 {
+                assert_eq!(e.reason(), Some(Reason::KeyNotRead), "{e}");
+            }
             let e = remove_leftover_from(&open(refusing), &left, touched).unwrap_err();
             assert_eq!((e.exit_code(), files()), (code, before.clone()));
+            keys.reconnect();
         }
-        keys.reconnect();
         remove_leftover_from(&open(keys.clone()), &left, |_| Ok(true)).unwrap();
         assert_eq!(files().len(), before.len() - 1);
-        // An entry that does not parse is lost, not refused.
-        assert!(matches!(open(keys.clone()).held(&held), Ok(Held::Lost(_))));
+        // An entry that does not parse is lost, not refused: damaged.
+        match open(keys.clone()).held(&held) {
+            Ok(Held::Lost(e)) => {
+                assert_eq!(e.reason(), Some(Reason::CredentialUnreadable), "{e}")
+            }
+            _ => panic!("a damaged entry did not read as lost"),
+        }
         // With the key lost nothing could be stored: each names the way out.
         keys.forget();
         let before = files();
@@ -964,6 +987,22 @@ mod tests {
     /// the browser profile goes too, and the error is the lock's. A session
     /// that stayed keeps the browser profile, and an error with no remedy of
     /// its own names the command to run again.
+    /// The session deleted while another process kept the lock, and a Chrome
+    /// open on the browser profile: the error is the lock's, which says to run
+    /// the command again, and the browser's is a warning.
+    #[test]
+    fn a_browser_error_does_not_replace_the_removals() {
+        let lock = own_lock().wait_at_most(std::time::Duration::from_millis(50));
+        let in_use = || Err(BrowserError::ProfileInUse("a Chrome has it".into()));
+        let held = |f: &dyn Fn() -> Result<LoggedOut, CliError>| RefreshLock::at(lock.path()).hold(|| Ok(f())).unwrap();
+        let e = held(&|| run_logout(&lock, || Ok(true), Some(in_use), &adult1())).unwrap_err();
+        assert_eq!(e.exit_code(), 5, "{e}");
+        assert!(!e.message().contains("a Chrome has it"), "{e}");
+        // With the lock had, the browser's error is the command's.
+        let e = run_logout(&lock, || Ok(true), Some(in_use), &adult1()).unwrap_err();
+        assert!(e.message().contains("a Chrome has it"), "{e}");
+    }
+
     #[test]
     fn a_logout_without_the_lock_removes_the_browser_profile_too() {
         let lock = own_lock().wait_at_most(std::time::Duration::from_millis(50));

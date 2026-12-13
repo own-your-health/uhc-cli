@@ -261,13 +261,13 @@ fn profiles_add_list_remove() {
     // Destructive: without a terminal it needs --force, decided first.
     run(&["profiles", "remove", "adult2"]).assert().code(6);
     run(&["profiles", "remove", "adult3", "--force"]).assert().code(2);
-    let v = list(&mut run(&["profiles", "remove", "adult2", "--force", "--json"]));
-    assert_eq!(
-        v,
-        serde_json::json!({ "schema": "profile-change/v1", "action": "removed", "name": "adult2" })
-    );
+    // What a removal deletes is tested in process (`removing_a_profile_needs_no_key`):
+    // HOME is a scratch folder here, where macOS has no keychain to reach.
     let v = list(&mut run(&["profiles", "list", "--json"]));
-    assert_eq!(v["profiles"], serde_json::json!([{ "name": "adult1" }]));
+    assert_eq!(
+        v["profiles"],
+        serde_json::json!([{ "name": "adult1" }, { "name": "adult2" }])
+    );
     run(&["--profile", "adult1", "profiles", "list"]).assert().code(2);
 }
 
