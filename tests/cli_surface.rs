@@ -261,8 +261,13 @@ fn profiles_add_list_remove() {
     // Destructive: without a terminal it needs --force, decided first.
     run(&["profiles", "remove", "adult2"]).assert().code(6);
     run(&["profiles", "remove", "adult3", "--force"]).assert().code(2);
-    // What a removal deletes is tested in process (`removing_a_profile_needs_no_key`):
-    // HOME is a scratch folder here, where macOS has no keychain to reach.
+    // HOME is a scratch folder, where macOS has no keychain to reach: the
+    // removal stops before anything goes (exit 5), and the profile stays. A
+    // removal that goes through is tested in process
+    // (`removing_a_profile_needs_no_key`).
+    run(&["profiles", "remove", "adult2", "--force", "--json"])
+        .assert()
+        .code(5);
     let v = list(&mut run(&["profiles", "list", "--json"]));
     assert_eq!(
         v["profiles"],
