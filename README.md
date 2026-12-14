@@ -200,20 +200,31 @@ whole code; `suffix` and `site_code` appear only on such lines. Every line
 has `counted`: `false` on a line the claim's totals leave out (docs/fhir.md),
 `true` otherwise.
 
-Exit codes: 0 ok, 1 other (pdftotext missing; the vault's key lost, or not
-given at a terminal: its dialog was denied there, or the keychain is locked), 2
-usage, 3 sign-in not finished or session refused, or the vault's key not given
-with nobody to answer (a read without a terminal that waited 60 seconds for its
-dialog: `UHC_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none; do not
-run it again at once, since each run raises another dialog: answer it, or run
-`uhc auth key` at the screen), `profiles leftovers` with `--no-dialog` or
-`--wait`, and `auth key` whenever it did not get the key, 4 not found, 5 the statements could not be
-read (layout changed), the member site's answer could not decide, the
-keychain is out of reach (`keychain_unreachable`: `auth logout` and `profiles
-remove` change nothing then), or another
-uhc held the config's lock for 10 seconds (run it again), 6 a
-destructive command (`auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal
-to ask on and without `--force`.
+Exit codes:
+
+- 0: ok.
+- 1: other errors: pdftotext missing; the vault's key lost
+  (`vault_key_unusable`; `uhc auth reset` is the way out, and `auth key` says
+  so with exit 1 too); or the key not given at a terminal: its dialog was
+  denied there, or the keychain is locked (`key_not_read`: allow the dialog and
+  run the command again).
+- 2: usage.
+- 3, sign in again: the sign-in was not finished, or the member site refused
+  the session. `error.remedy` has the command.
+- 3, allow the keychain's dialog and run again (`key_not_read`; nothing is
+  lost): the vault's key not given with nobody to answer, a read without a
+  terminal that waited 60 seconds for its dialog (`UHC_KEYCHAIN_WAIT` sets
+  another wait in seconds, `0` for none; do not run it again at once, since
+  each run raises another dialog: answer it, or run `uhc auth key` at the
+  screen); `profiles leftovers` with `--no-dialog` or `--wait`; and `auth key`
+  whenever the key was not given.
+- 4: not found.
+- 5: the statements could not be read (layout changed), the member site's
+  answer could not decide, the keychain is out of reach (`keychain_unreachable`:
+  `auth logout` and `profiles remove` change nothing then), or another uhc held
+  the config's lock for 10 seconds (run it again).
+- 6: a destructive command (`auth reset`, `profiles remove`, `profiles
+  leftovers --remove`) without a terminal to ask on and without `--force`.
 
 A key that was not given has `error.reason` `key_not_read`, whatever the exit
 code: exit 1 at a terminal, exit 3 without one past its wait, and exit 3 from
