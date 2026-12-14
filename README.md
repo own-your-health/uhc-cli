@@ -228,9 +228,10 @@ Exit codes:
 
 A key that was not given has `error.reason` `key_not_read`, whatever the exit
 code: exit 1 at a terminal, exit 3 without one past its wait, and exit 3 from
-`auth key` always (cli-common's `auth key` contract, DESIGN.md §1.4). A script
-that must tell "allow the keychain's dialog" from "sign in again" reads
-`error.reason`.
+`auth key`, wait or not (cli-common's `auth key` contract, DESIGN.md §1.4). A
+lost key is another error, `vault_key_unusable`: exit 1 from every command,
+`auth key` included. A script that must tell "allow the keychain's dialog" from
+"sign in again" reads `error.reason`.
 
 `records export --ndjson` that fails before its stream begins prints the error
 line, then its `--json` error document as the last line of stderr, so medrec
