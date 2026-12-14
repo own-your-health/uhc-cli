@@ -26,6 +26,7 @@ fn commands() -> Commands {
             ("import check", &[], Files),
             // Every profile's sessions, by its name and after asking.
             ("auth reset", &[], Nothing),
+            ("auth key", &[], Nothing),
             ("config path", &[], Nothing),
             ("config show", &[], Nothing),
             ("config set", &["key", "value"], Nothing),

@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.6.0
+
+On cli-common v0.57.0 and medical-common v0.6.21 (from v0.56.0 and v0.6.19).
+
+Upgrading needs nothing for sessions, and going back to v0.5.0 needs nothing:
+the config and the vault are as v0.5.0 left them. Scripts change where they
+relied on one of these:
+
+**Breaking**
+
+- **A command that nobody watches no longer waits for ever for the keychain.**
+  Without a terminal it ends after 60 seconds with exit 3 (`key_not_read`). Do
+  not run it again at once, since each run raises another dialog: answer the
+  dialog, or run `uhc auth key` at the screen and choose Always Allow.
+  `UHC_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none.
+- A missing, unknown or malformed `--profile` has `error.reason`
+  `profile_required`, `profile_unknown` or `profile_invalid`. Exit 2, as before.
+
+**Changed**
+
+- `auth-reset/v1` is the family's document: `entries_removed`,
+  `ended_at_provider: false` and a `remedy`. `sessions_removed`, the same count,
+  is deprecated and goes at the next minor version.
+- `records export --ndjson` without `--json` that fails before its stream begins
+  prints its error document as stderr's last line, for medrec to read the
+  reason.
+
+**New**
+
+- `auth key` reads the vault's key past every cache and says whether macOS asked
+  (`auth-key/v1`). It takes neither `--profile` nor `--files`.
+
 ## v0.5.0
 
 On cli-common v0.56.0 and medical-common v0.6.19 (from v0.55.0 and v0.6.16).
