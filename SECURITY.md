@@ -64,7 +64,13 @@ Report a vulnerability privately through GitHub's "Report a vulnerability"
   remove` need no key.
 - The config file (`~/.config/uhc/config.json`, owner-only) holds the profile
   names and, for each, its members' ids and the labels you gave them.
-  `config.json.lock` and `token-refresh.lock` beside it are empty.
+  `config.json.lock` and `token-refresh.lock` beside it are empty. The first
+  storage name written to it leaves a copy of the file as it was beside it,
+  `config.json.before-storage-names` (owner-only), for going back to a release
+  before.
+- A keychain dialog nobody answers: at a terminal the command waits for it;
+  without one, it ends after 60 seconds with exit 3 (`key_not_read`), and
+  `UHC_KEYCHAIN_WAIT` sets another wait.
 
 ## What uhc never does
 

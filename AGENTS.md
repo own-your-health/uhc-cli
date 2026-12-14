@@ -18,7 +18,7 @@ owns the records stream, the export file and the profile's DTOs. Every
 |---|---|
 | `src/cli.rs` | the clap tree |
 | `src/app.rs` | the commands, argument checks, output |
-| `src/auth.rs` | `auth login`, `status`, `logout` of one `--profile`, `auth reset`, and what `profiles remove` and `leftovers` remove: the browser-profile seams |
+| `src/auth.rs` | `auth login`, `status`, `logout` of one `--profile`, `auth reset` (`reset_done`, `auth-reset/v1`'s shared fields), and what `profiles remove` and `leftovers` remove: the browser-profile seams. `auth key` is in `src/app.rs`; it and `auth reset` refuse `--profile` and `--files` |
 | `src/session.rs` | `SessionStore`: get, put and delete a profile's session in the vault, with the lock a write holds; the only code that knows where it lives |
 | `src/site.rs` | the member site's sign-in: the browser capture, the session check (`SESSION_CHECK_URL`, `judge`) |
 | `src/client.rs` | the member-site reads: the queries (`src/site/queries/`), pacing, the cookie jar, `judge` (answers to data or exit codes), and `api_request` / `read_only_graphql`, which check an `api` request is a read before it is sent |
@@ -110,7 +110,9 @@ asks whether the keychain can be reached (`SessionStore::reachable`, which
 reads nothing and raises no dialog), then removes that browser profile and the
 session before the profile, and the grants go with the profile's settings; with
 the keychain out of reach it is exit 5 with nothing changed. It and `auth logout` delete the session
-by name (`SessionStore::delete`), so neither needs the vault's key. Every
+by name (`SessionStore::delete`), so neither needs the vault's key. A key read
+without a terminal ends after 60 seconds (exit 3, `key_not_read`): stop calling
+the command and tell the owner, since each run raises another dialog. Every
 write of a session holds the refresh lock and checks that the profile is still
 there: a sign-in in `auth::login_in`, a read's write-back in
 `portal::Site::finish`. `auth reset` is `SessionStore::clear`: `Vault::clear` under

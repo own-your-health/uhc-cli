@@ -155,8 +155,21 @@ pub fn main() {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let cli = Cli::parse();
-    if let Err(e) = run(&cli) {
-        std::process::exit(fail(&e, cli.common.json));
+    match run(&cli) {
+        Ok(0) => {}
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            // An export that failed before its stream began: after the line
+            // people read, its `--json` document as stderr's last line, for
+            // medrec to read its reason (medical-common v0.6.20). One that
+            // failed after the header ended its stream already.
+            if let Command::Records(RecordsCmd::Export(a)) = &cli.command {
+                if a.ndjson && !cli.common.json {
+                    std::process::exit(pk_med_records::fail_before_header(&e));
+                }
+            }
+            std::process::exit(fail(&e, cli.common.json));
+        }
     }
 }
 
@@ -180,7 +193,9 @@ fn fail(e: &CliError, json: bool) -> i32 {
     e.exit_code()
 }
 
-pub fn run(cli: &Cli) -> Result<(), CliError> {
+/// The command; `Ok` with the exit code to end with: a report's own (`auth
+/// key`), else 0.
+pub fn run(cli: &Cli) -> Result<i32, CliError> {
     let ctx = |dir: PathBuf| Ctx {
         cli,
         store: config_store(cli),
@@ -197,18 +212,8 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
             RecordsSource::Login(profile) => Err(profile),
         })
     };
-    match &cli.command {
-        Command::Auth(AuthCmd::Reset { force }) => {
-            cli.source.refuse(BIN, "auth reset")?;
-            crate::auth::reset(
-                *force,
-                cli.common.interactive(),
-                cli.common.json,
-                cli.common.quiet,
-                profiles,
-            )
-        }
-        Command::Auth(cmd) => auth(&ctx(no_dir()), cmd, &profiles()?),
+    let done = match &cli.command {
+        Command::Auth(cmd) => return auth(&ctx(no_dir()), cmd, &profiles),
         Command::Config(cmd) => {
             cli.source.refuse(BIN, "config")?;
             config(&ctx(no_dir()), cmd)
@@ -313,20 +318,40 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
             output::json(&serde_json::to_value(&info).expect("CliInfo serializes"));
             Ok(())
         }
-    }
+    };
+    done.map(|()| 0)
 }
 
 // ------------------------------------------------------------------ auth
 
-fn auth(ctx: &Ctx, cmd: &AuthCmd, profiles: &Profiles) -> Result<(), CliError> {
-    let quiet = ctx.cli.common.quiet;
-    let profile = ctx.cli.source.login(profiles, BIN, EARLIER)?;
-    match cmd {
-        AuthCmd::Login(args) => crate::auth::login(args, &profile, ctx.json(), quiet, || configured(&ctx.store)),
-        AuthCmd::Status => crate::auth::status(&profile, ctx.json(), quiet),
-        AuthCmd::Logout => crate::auth::logout(&profile, ctx.json(), quiet),
-        AuthCmd::Reset { .. } => unreachable!("run() handles auth reset"),
-    }
+/// `auth`; `Ok` with the exit code to end with: `auth key`'s report's own,
+/// else 0. `auth key` and `auth reset` take no profile; the others resolve
+/// theirs.
+fn auth(ctx: &Ctx, cmd: &AuthCmd, profiles: &dyn Fn() -> Result<Profiles, CliError>) -> Result<i32, CliError> {
+    let cli = ctx.cli;
+    let quiet = cli.common.quiet;
+    let signed_in = || ctx.cli.source.login(&profiles()?, BIN, EARLIER);
+    let done = match cmd {
+        AuthCmd::Key(args) => return auth_key(cli, args),
+        AuthCmd::Reset { force } => {
+            cli.source.refuse(BIN, "auth reset")?;
+            crate::auth::reset(*force, cli.common.interactive(), cli.common.json, quiet, profiles)
+        }
+        AuthCmd::Login(args) => crate::auth::login(args, &signed_in()?, ctx.json(), quiet, || configured(&ctx.store)),
+        AuthCmd::Status => crate::auth::status(&signed_in()?, ctx.json(), quiet),
+        AuthCmd::Logout => crate::auth::logout(&signed_in()?, ctx.json(), quiet),
+    };
+    done.map(|()| 0)
+}
+
+/// `auth key`: the vault's key read past every cache, with a lost key naming
+/// `auth reset`, as every other read does. Its report is printed here, and its
+/// exit code returned for `main` to end with.
+pub fn auth_key(cli: &Cli, args: &pk_cli_auth::key::KeyArgs) -> Result<i32, CliError> {
+    cli.source.refuse(BIN, "auth key")?;
+    let store = crate::session::SessionStore::open()?;
+    let check = store.vault().check_key(args)?.map_failure(crate::session::lost_key);
+    Ok(check.emit(cli.common.json))
 }
 
 // -------------------------------------------------------------- profiles

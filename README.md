@@ -137,7 +137,7 @@ command line, each time:
 | `patients list`, `records export`, `claims`, `accumulators`, `documents` | `--profile <NAME>` (the member site) or `--files <DIR>` (downloaded statements; `--dir` is an alias) |
 | `auth login`, `auth status`, `auth logout`, `patients label`, `api` | `--profile <NAME>` |
 | `import check` | `--files <DIR>` |
-| `profiles`, `config`, `auth reset`, `info`, `self-update`, `completions` | neither |
+| `profiles`, `config`, `auth reset`, `auth key`, `info`, `self-update`, `completions` | neither |
 
 Nothing stands in for a missing flag: no environment variable, no setting,
 no default, and a lone profile is never picked. A missing or unknown
@@ -187,7 +187,9 @@ the message) when there is one.
 | `documents list` / `download` | `document-list/v1` / `document-download/v1`, `document-download-batch/v1` |
 | `import check` | `import-check/v1` |
 | `api` | the site's own JSON answer |
-| `auth login` / `status` / `logout` / `reset` | `auth-login/v1` / `auth-status/v1` / `auth-logout/v1` / `auth-reset/v1` |
+| `auth login` / `status` / `logout` | `auth-login/v1` / `auth-status/v1` / `auth-logout/v1` |
+| `auth reset [--force]` | `auth-reset/v1`, the family's: `entries_removed`, and `sessions_removed`, the same count, deprecated: it goes at the next minor version; `ended_at_provider: false`, since the member site is not told; `remedy`, the command that signs in again |
+| `auth key [--no-dialog\|--wait <SECONDS>]` | `auth-key/v1`: reads the vault's key past every cache and says whether macOS asked. Run it once at the screen after an install or an update and choose Always Allow |
 | `profiles list` / `add`, `rename`, `remove` / `leftovers` / `leftovers --remove` | `profile-list/v1` / `profile-change/v1` / `profile-leftovers/v1` / `profile-leftover-removed/v1` |
 | `info` | `cli-info/v1`: profiles `health-records/v1` and `documents/v1`; capabilities `login-profiles`, `records-files` (`records export --files <DIR>`, no sign-in) and `patient-labels` (`patients label`); `auth.required` true (without `--files`, a record command signs in) |
 
@@ -198,14 +200,31 @@ whole code; `suffix` and `site_code` appear only on such lines. Every line
 has `counted`: `false` on a line the claim's totals leave out (docs/fhir.md),
 `true` otherwise.
 
-Exit codes: 0 ok, 1 other (pdftotext missing), 2 usage, 3 sign-in not
-finished or session refused, 4 not found, 5 the statements could not be
+Exit codes: 0 ok, 1 other (pdftotext missing; the vault's key lost, or not
+given at a terminal: its dialog was denied there, or the keychain is locked), 2
+usage, 3 sign-in not finished or session refused, or the vault's key not given
+with nobody to answer (a read without a terminal that waited 60 seconds for its
+dialog: `UHC_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none; do not
+run it again at once, since each run raises another dialog: answer it, or run
+`uhc auth key` at the screen), `profiles leftovers` with `--no-dialog` or
+`--wait`, and `auth key` whenever it did not get the key, 4 not found, 5 the statements could not be
 read (layout changed), the member site's answer could not decide, the
 keychain is out of reach (`keychain_unreachable`: `auth logout` and `profiles
 remove` change nothing then), or another
 uhc held the config's lock for 10 seconds (run it again), 6 a
 destructive command (`auth reset`, `profiles remove`, `profiles leftovers --remove`) without a terminal
 to ask on and without `--force`.
+
+A key that was not given has `error.reason` `key_not_read`, whatever the exit
+code: exit 1 at a terminal, exit 3 without one past its wait, and exit 3 from
+`auth key` always (cli-common's `auth key` contract, DESIGN.md §1.4). A script
+that must tell "allow the keychain's dialog" from "sign in again" reads
+`error.reason`.
+
+`records export --ndjson` that fails before its stream begins prints the error
+line, then its `--json` error document as the last line of stderr, so medrec
+reads why; stdout stays empty. `--ndjson` with `--json` is refused (exit 2),
+with its document on stdout as `--json` asks, since no stream begins.
 
 `documents download` never replaces a file without `--overwrite`. For one
 document an existing file is a usage error (exit 2). With `--all`, a
